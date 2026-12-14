@@ -7,6 +7,20 @@ export interface Gap {
     analogy?: string;
 }
 
+export interface RubricScore {
+    criterion: string;
+    earned: number;
+    feedback: string;
+}
+
+export const EXPLANATION_RUBRIC = [
+    { id: 'core_idea', label: 'Core idea', points: 20, prompt: 'What is it? State the central idea plainly.' },
+    { id: 'how_it_works', label: 'How it works', points: 25, prompt: 'How does it happen? Explain the steps or mechanism.' },
+    { id: 'why_it_happens', label: 'Why it happens', points: 20, prompt: 'Why does it happen? Name the cause or purpose.' },
+    { id: 'example', label: 'Concrete example', points: 20, prompt: 'Show it in action with a specific example.' },
+    { id: 'precision', label: 'Important detail', points: 15, prompt: 'Add a key condition, limit, or common misconception.' },
+] as const;
+
 export interface QuizQuestion {
     type: 'mcq';
     question: string;
@@ -17,6 +31,7 @@ export interface QuizQuestion {
 
 export interface Analysis {
     score: number;
+    rubric: RubricScore[];
     summary: string;
     strengths: string[];
     gaps: Gap[];

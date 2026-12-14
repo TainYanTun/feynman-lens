@@ -1,4 +1,4 @@
-import type { Analysis, Gap, QuizQuestion } from './types';
+import { EXPLANATION_RUBRIC, type Analysis, type Gap, type QuizQuestion, type RubricScore } from './types';
 
 interface Check {
     label: string;
@@ -44,7 +44,8 @@ function analyzeKnown(topic: string, known: Topic, text: string, sentences: stri
     const hitChecks = known.checks.filter((check) => check.test(text));
     const missChecks = known.checks.filter((check) => !check.test(text));
     const misconception = known.misconception?.test(text) ? known.misconception : undefined;
-    const score = scoreFor(text, hitChecks.length, known.checks.length, Boolean(misconception));
+    const rubric = scoreRubric(text);
+    const score = rubric.reduce((total, item) => total + item.earned, 0);
 
     const strengths = Array.from(
         new Set(
@@ -84,6 +85,7 @@ function analyzeKnown(topic: string, known: Topic, text: string, sentences: stri
 
     return {
         score,
+        rubric,
         summary: summaryFor(score, Boolean(misconception), missChecks.length),
         strengths: strengths.length ? strengths : [trimQuote(sentences[0] ?? 'You shared a first explanation.')],
         gaps,
@@ -95,12 +97,10 @@ function analyzeKnown(topic: string, known: Topic, text: string, sentences: stri
 
 function analyzeGeneric(topic: string, notes: string, text: string, sentences: string[], quizCount: number): Analysis {
     const words = wordCount(text);
+    const rubric = scoreRubric(text);
+    const score = rubric.reduce((total, item) => total + item.earned, 0);
     const terms = keyTerms(notes);
     const missingTerms = terms.filter((term) => !text.includes(term));
-    const score = Math.max(
-        40,
-        Math.min(90, Math.round(44 + Math.min(22, words / 5) + (terms.length - missingTerms.length) * 3)),
-    );
 
     const gaps: Gap[] = [];
 
@@ -123,6 +123,7 @@ function analyzeGeneric(topic: string, notes: string, text: string, sentences: s
 
     return {
         score,
+        rubric,
         summary:
             words < 25
                 ? 'A good start — but the explanation is still quite brief.'
@@ -133,6 +134,52 @@ function analyzeGeneric(topic: string, notes: string, text: string, sentences: s
         analogy: 'Explaining is like giving directions: name the destination, then the turns.',
         quiz: resizeQuiz(genericQuiz(terms, missingTerms), quizCount, topic),
     };
+}
+
+function scoreRubric(text: string): RubricScore[] {
+    const signals = [
+        {
+            full: text.split(/\s+/).length >= 8,
+            partial: text.split(/\s+/).length >= 4,
+            complete: 'States the central idea in plain language.',
+            incomplete: 'Add a plain-language sentence that defines the central idea.',
+        },
+        {
+            full: /\b(when|then|through|by|works|happens|moves|uses|turns|calls|steps|process)\b/.test(text),
+            partial: text.split(/\s+/).length >= 20,
+            complete: 'Describes a process, mechanism, or relationship.',
+            incomplete: 'Explain the steps or mechanism that make it work.',
+        },
+        {
+            full: /\b(because|since|so that|therefore|causes|allows|purpose|in order to|why)\b/.test(text),
+            partial: /\b(when|if|leads to|results in)\b/.test(text),
+            complete: 'Connects the idea to a cause or purpose.',
+            incomplete: 'Add why it happens, or what causes it.',
+        },
+        {
+            full: /\b(for example|for instance|such as|imagine|e\.g\.|like)\b/.test(text),
+            partial: /\b(example|case|instance)\b/.test(text),
+            complete: 'Uses a concrete example to make the idea clear.',
+            incomplete: 'Include a specific example that shows the idea in action.',
+        },
+        {
+            full: /\b(if|unless|only|depends|however|but|except|usually|limit|condition|although)\b/.test(text),
+            partial: text.split(/\s+/).length >= 45,
+            complete: 'Includes a relevant condition, limit, or qualification.',
+            incomplete: 'Add an important condition, limit, or common misconception.',
+        },
+    ];
+
+    return EXPLANATION_RUBRIC.map((criterion, index) => {
+        const signal = signals[index];
+        const earned = signal.full ? criterion.points : signal.partial ? Math.round(criterion.points / 2) : 0;
+
+        return {
+            criterion: criterion.id,
+            earned,
+            feedback: earned === criterion.points ? signal.complete : signal.incomplete,
+        };
+    });
 }
 
 function genericQuiz(terms: string[], missingTerms: string[]): QuizQuestion[] {
@@ -281,14 +328,6 @@ function resizeQuiz(quiz: QuizQuestion[], count: number, topic: string): QuizQue
     }
 
     return base;
-}
-
-function scoreFor(text: string, hits: number, total: number, hasMisconception: boolean): number {
-    const words = wordCount(text);
-    const coverage = total > 0 ? hits / total : 0.5;
-    const raw = 42 + coverage * 40 + Math.min(18, words / 7);
-
-    return Math.max(32, Math.min(97, Math.round(hasMisconception ? raw - 14 : raw)));
 }
 
 function summaryFor(score: number, hasMisconception: boolean, missing: number): string {

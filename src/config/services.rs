@@ -12,10 +12,10 @@ pub struct Llm {
     #[env("LLM_API_KEY")]
     pub api_key: Option<String>,
 
-    #[env("LLM_BASE_URL", default = "https://api.openai.com/v1")]
+    #[env("LLM_BASE_URL", default = "https://openrouter.ai/api/v1")]
     pub base_url: String,
 
-    #[env("LLM_MODEL", default = "gpt-4o-mini")]
+    #[env("LLM_MODEL", default = "openrouter/free")]
     pub model: String,
 }
 

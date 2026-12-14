@@ -9,12 +9,21 @@ use crate::config::services::Llm;
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
     pub score: u8,
+    pub rubric: Vec<RubricScore>,
     pub summary: String,
     pub strengths: Vec<String>,
     pub gaps: Vec<Gap>,
     pub simple_version: String,
     pub analogy: String,
     pub quiz: Vec<QuizQuestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RubricScore {
+    pub criterion: String,
+    pub earned: u8,
+    pub feedback: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,8 +121,30 @@ pub async fn analyze(
 
     let mut analysis: Analysis =
         serde_json::from_str(content).map_err(|error| laravel::Error::msg(format!("invalid model output: {error}")))?;
+    analysis.rubric = normalize_rubric(analysis.rubric);
+    analysis.score = analysis.rubric.iter().map(|item| item.earned).sum();
     analysis.quiz.truncate(quiz_count as usize);
     Ok(Some(analysis))
+}
+
+fn normalize_rubric(scores: Vec<RubricScore>) -> Vec<RubricScore> {
+    [
+        ("core_idea", 20, "State what the concept is in plain language."),
+        ("how_it_works", 25, "Explain the steps, mechanism, or relationships."),
+        ("why_it_happens", 20, "Explain the cause, reason, or purpose."),
+        ("example", 20, "Give a specific example that shows the idea in action."),
+        ("precision", 15, "Include a useful condition, limit, or misconception."),
+    ]
+    .into_iter()
+    .map(|(criterion, maximum, fallback)| {
+        let score = scores.iter().find(|score| score.criterion == criterion);
+        RubricScore {
+            criterion: criterion.to_owned(),
+            earned: score.map_or(0, |score| score.earned.min(maximum)),
+            feedback: score.map_or_else(|| fallback.to_owned(), |score| score.feedback.clone()),
+        }
+    })
+    .collect()
 }
 
 pub async fn explain_youtube(url: &str) -> laravel::Result<YoutubeExplanation> {
@@ -568,9 +599,24 @@ struct ChatMessage {
 
 const SYSTEM_PROMPT: &str = r#"You are Feynman, a patient study coach. A student explains a concept in their own words. You judge understanding, find the most important gaps or misconceptions, teach the fix simply, and write a short check quiz.
 
+Assess the explanation using this fixed 100-point rubric:
+- core_idea (20): states what the concept is in plain language.
+- how_it_works (25): explains the steps, mechanism, or relationships.
+- why_it_happens (20): explains the cause, reason, or purpose.
+- example (20): gives a specific example that shows the idea in action.
+- precision (15): includes a useful condition, limit, or misconception.
+Award points only for evidence in the explanation. A criterion may earn partial points. Be fair when a criterion does not naturally apply to the topic.
+
 Respond with a single JSON object, no prose, using exactly this shape:
 {
   "score": <integer 0-100>,
+  "rubric": [
+    { "criterion": "core_idea", "earned": <0-20>, "feedback": "<specific evidence or what is missing>" },
+    { "criterion": "how_it_works", "earned": <0-25>, "feedback": "<specific evidence or what is missing>" },
+    { "criterion": "why_it_happens", "earned": <0-20>, "feedback": "<specific evidence or what is missing>" },
+    { "criterion": "example", "earned": <0-20>, "feedback": "<specific evidence or what is missing>" },
+    { "criterion": "precision", "earned": <0-15>, "feedback": "<specific evidence or what is missing>" }
+  ],
   "summary": "<one encouraging sentence naming the single most important issue>",
   "strengths": ["<2-4 specific things the student got right>"],
   "gaps": [
@@ -596,6 +642,7 @@ Respond with a single JSON object, no prose, using exactly this shape:
 
 Rules:
 - Be kind and specific. Quote the student's own words in every gap.
+- The total score must equal the sum of rubric earned points.
 - Return 1-3 gaps ordered by importance. Each is a real misunderstanding, omission, or hand-wave.
 - If the explanation is correct, return few or no gaps and a high score.
 - Return exactly the requested number of quiz questions (from 1 to 10), with 4 options each.

@@ -1,5 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import type { Analysis, CardRecord, Gap, QuizQuestion, SessionRecord, YoutubeExplanation } from './types';
+import {
+    EXPLANATION_RUBRIC,
+    type Analysis,
+    type CardRecord,
+    type Gap,
+    type QuizQuestion,
+    type SessionRecord,
+    type YoutubeExplanation,
+} from './types';
 import { ArrowIcon, Badge, Button, Dot, Kbd, FeynmanScene, PlayIcon, cx } from './ui';
 
 const VisualLesson = lazy(() => import('./visual-lesson'));
@@ -27,6 +35,22 @@ function PaneHeader({ file, path, meta }: { file: string; path: string; meta?: R
             </div>
             <div className="flex items-center gap-2">{meta}</div>
         </div>
+    );
+}
+
+function RubricGuide({ compact = false }: { compact?: boolean }) {
+    return (
+        <ul className={cx(compact ? 'grid gap-x-4 gap-y-2 sm:grid-cols-2' : 'space-y-4')}>
+            {EXPLANATION_RUBRIC.map((item) => (
+                <li key={item.id} className="font-mono text-[11px] leading-relaxed">
+                    <div className="flex items-baseline justify-between gap-2 text-[var(--ink)]">
+                        <span>{item.label}</span>
+                        <span className="shrink-0 text-[var(--blue)]">{item.points} pts</span>
+                    </div>
+                    <p className="mt-0.5 text-[var(--subtle)]">{item.prompt}</p>
+                </li>
+            ))}
+        </ul>
     );
 }
 
@@ -489,6 +513,12 @@ export function TeachBackScreen({
                                 </select>
                             </div>
                         </div>
+                        <section className="border-b border-[var(--line)] bg-[var(--panel)] p-3 lg:hidden">
+                            <div className="mb-2 flex items-center justify-between font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                                what to cover <span>100 points</span>
+                            </div>
+                            <RubricGuide compact />
+                        </section>
                         <div className="flex min-h-0 flex-1">
                             <Gutter lines={lineCount} />
                             <textarea
@@ -548,22 +578,11 @@ export function TeachBackScreen({
                 </div>
 
                 <aside className="hidden w-64 shrink-0 border-l border-[var(--line)] bg-[var(--panel)] lg:block">
-                    <div className="flex h-9 items-center border-b border-[var(--line)] px-3 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                        tips
+                    <div className="flex h-9 items-center justify-between border-b border-[var(--line)] px-3 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                        weighted rubric <span>100 pts</span>
                     </div>
                     <div className="space-y-4 p-3 font-mono text-[11px] leading-relaxed text-[var(--muted)]">
-                        <div>
-                            <p className="text-[var(--ink)]">what it is</p>
-                            <p className="text-[var(--subtle)]">start with one clear sentence</p>
-                        </div>
-                        <div>
-                            <p className="text-[var(--ink)]">how it works</p>
-                            <p className="text-[var(--subtle)]">what happens and why</p>
-                        </div>
-                        <div>
-                            <p className="text-[var(--ink)]">important details</p>
-                            <p className="text-[var(--subtle)]">anything easy to forget</p>
-                        </div>
+                        <RubricGuide />
                         <button
                             type="button"
                             onClick={() => setShowHint((open) => !open)}
@@ -573,8 +592,7 @@ export function TeachBackScreen({
                         </button>
                         {showHint && (
                             <p className="border-l border-[var(--blue)]/50 pl-2 text-[var(--subtle)]">
-                                Imagine explaining this to a friend. If a word feels too difficult, explain what it
-                                means.
+                                Use these as checkpoints, not a script. Some details may not fit every topic.
                             </p>
                         )}
                     </div>
@@ -676,6 +694,47 @@ export function FeedbackScreen({
                             {analysis.summary}
                         </h1>
                     </div>
+
+                    <section className="border-b border-[var(--line)] px-4 py-4">
+                        <div className="mb-3 flex items-center justify-between font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                            weighted rubric
+                            <span className="text-[var(--ink-strong)]">{analysis.score} / 100</span>
+                        </div>
+                        <ul className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                            {EXPLANATION_RUBRIC.map((criterion) => {
+                                const result = analysis.rubric.find((item) => item.criterion === criterion.id);
+                                const earned = result?.earned ?? 0;
+                                const percentage = Math.min(100, Math.round((earned / criterion.points) * 100));
+
+                                return (
+                                    <li key={criterion.id} className="min-w-0 font-mono text-[11px]">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[var(--ink)]">{criterion.label}</span>
+                                            <span className="shrink-0 text-[var(--muted)]">
+                                                {earned}/{criterion.points} pts
+                                            </span>
+                                        </div>
+                                        <div
+                                            className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--line)]"
+                                            role="progressbar"
+                                            aria-label={`${criterion.label} points`}
+                                            aria-valuemin={0}
+                                            aria-valuemax={criterion.points}
+                                            aria-valuenow={earned}
+                                        >
+                                            <div
+                                                className="h-full rounded-full bg-[var(--blue)]"
+                                                style={{ width: `${percentage}%` }}
+                                            />
+                                        </div>
+                                        <p className="mt-1 leading-relaxed text-[var(--subtle)]">
+                                            {result?.feedback ?? criterion.prompt}
+                                        </p>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </section>
 
                     <div className="flex items-stretch border-b border-[var(--line)]">
                         <Gutter lines={Math.max(lines.length, 8)} marks={marks} />
