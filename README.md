@@ -7,8 +7,7 @@ Feynman Lens helps students check their understanding, built for Ryze Hacks 2026
 The interface uses a calm, writing-app layout with clear sections for your answer, feedback, questions, and saved topics.
 
 - **App:** `/` (also available at `/feynman` and `/welcome`)
-- **Practice mode:** the app uses its built-in checker when `LLM_API_KEY` is empty, so it works without an internet AI service.
-- **AI mode:** create an OpenRouter API key, then put it in `.env`. The free router selects an available free model:
+- **AI assessment:** create an OpenRouter API key and put it in `.env`. The free router selects an available free model:
 
 ```dotenv
 LLM_API_KEY=your-openrouter-key
@@ -17,6 +16,7 @@ LLM_MODEL=openrouter/free
 ```
 
 Keep the key on the server and never put it in frontend code. You can change `LLM_BASE_URL` and `LLM_MODEL` to use another OpenAI-compatible endpoint or model.
+If the key is missing or the provider fails, the app reports that assessment is unavailable and does not generate a score or quiz.
 
 Run it:
 

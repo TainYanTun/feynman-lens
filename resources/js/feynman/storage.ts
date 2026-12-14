@@ -53,7 +53,11 @@ export function loadSessions(): SessionRecord[] {
 }
 
 export function saveSession(session: SessionRecord): SessionRecord[] {
-    const sessions = [session, ...loadSessions()].slice(0, 200);
+    const ordered = [session, ...loadSessions().filter((entry) => entry.id !== session.id)];
+    const recentYoutubeIds = new Set(
+        ordered.filter((entry) => entry.youtube).slice(0, 12).map((entry) => entry.id),
+    );
+    const sessions = ordered.filter((entry) => !entry.youtube || recentYoutubeIds.has(entry.id)).slice(0, 200);
     write(SESSIONS_KEY, sessions);
 
     return sessions;

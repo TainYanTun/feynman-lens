@@ -69,7 +69,9 @@ export function Wordmark({ className }: { className?: string }) {
     return (
         <span className={cx('flex items-center gap-2.5', className)}>
             <span aria-hidden className="h-2 w-2 rounded-full bg-[var(--blue)]" />
-            <span className="font-mono text-[13px] font-semibold tracking-tight text-[var(--ink-strong)]">Feynman Lens</span>
+            <span className="font-mono text-[13px] font-semibold tracking-tight text-[var(--ink-strong)]">
+                Feynman Lens
+            </span>
         </span>
     );
 }

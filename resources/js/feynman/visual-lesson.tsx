@@ -1,150 +1,18 @@
 import type { ReactNode } from 'react';
 import { Player } from '@remotion/player';
 import { AbsoluteFill, interpolate, useCurrentFrame } from 'remotion';
+import type { LessonDiagram, LessonSlide } from './types';
 
 interface VisualLessonProps {
-    title: string;
-    explanation: string;
-    keyPoints: string[];
+    slides: LessonSlide[];
 }
 
-interface LessonSlide {
-    label: string;
-    title: string;
-    body: string;
-    diagram: DiagramPlan;
-}
-
-interface DiagramPlan {
-    kind: 'overview' | 'cause-effect' | 'parts' | 'comparison' | 'sequence' | 'equation' | 'highlight';
-    labels: string[];
-    relation?: string;
-}
+type DiagramPlan = LessonDiagram;
 
 const SLIDE_DURATION = 150;
 
 function shortenLabel(label: string, maxLength = 22): string {
     return label.length > maxLength ? `${label.slice(0, maxLength - 3)}…` : label;
-}
-
-function fitSlideText(text: string, maxLength: number): string {
-    const clean = text
-        .replace(/^This video explains the topic step by step\.\s*In plain terms:\s*/i, '')
-        .replace(/^This video mainly explains:\s*/i, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    if (clean.length <= maxLength) {
-        return clean;
-    }
-
-    const preview = clean.slice(0, maxLength);
-    const sentenceEnd = Math.max(preview.lastIndexOf('.'), preview.lastIndexOf('!'), preview.lastIndexOf('?'));
-    if (sentenceEnd >= maxLength * 0.55) {
-        return clean.slice(0, sentenceEnd + 1);
-    }
-
-    const wordEnd = preview.lastIndexOf(' ');
-    return `${clean.slice(0, wordEnd > 0 ? wordEnd : maxLength).trimEnd()}…`;
-}
-
-function getParts(text: string): string[] {
-    return text
-        .replace(/,\s+(?:and|or)\s+/gi, ', ')
-        .split(/,\s*|\s+(?:and|or)\s+/i)
-        .map((part) => part.trim().replace(/^[.:;]\s*/, ''))
-        .filter(Boolean)
-        .slice(0, 3);
-}
-
-function getDiagram(text: string): DiagramPlan {
-    const statement = text.trim().replace(/[.!?]+$/, '');
-    const cause = statement.match(/^because(?: of)?\s+(.+?)[,;]\s*(.+)$/i);
-    if (cause) {
-        return { kind: 'cause-effect', labels: [cause[1], cause[2]], relation: 'leads to' };
-    }
-
-    const effect = statement.match(/^(.+?)\s+(leads to|causes|results in|creates|produces|increases|reduces)\s+(.+)$/i);
-    if (effect) {
-        return { kind: 'cause-effect', labels: [effect[1], effect[3]], relation: effect[2] };
-    }
-
-    const because = statement.match(/^(.+?)\s+(?:because|since)\s+(.+)$/i);
-    if (because) {
-        return {
-            kind: 'cause-effect',
-            labels: [because[2].replace(/^of\s+/i, ''), because[1]],
-            relation: 'leads to',
-        };
-    }
-
-    const parts = statement.match(
-        /^(.+?)\s+(?:is made up of|is made of|consists of|is composed of|contains|includes|such as|for example)\s+(.+)$/i,
-    );
-    if (parts) {
-        const children = getParts(parts[2]);
-        if (children.length >= 2) {
-            return { kind: 'parts', labels: [parts[1], ...children] };
-        }
-    }
-
-    const comparison = statement.match(
-        /^(.+?)\s+(but|whereas|while|versus|vs\.?|compared with|compared to|unlike)\s+(.+)$/i,
-    );
-    if (comparison) {
-        return {
-            kind: 'comparison',
-            labels: [comparison[1], comparison[3]],
-            relation: comparison[2],
-        };
-    }
-
-    const steps = statement
-        .split(/\b(?:first|initially|then|next|after that|finally)\b[:,]?\s*/i)
-        .map((step) => step.trim().replace(/^[,;]\s*/, ''))
-        .filter(Boolean)
-        .slice(0, 4);
-    if (steps.length >= 2) {
-        return { kind: 'sequence', labels: steps };
-    }
-
-    const equation = statement.match(/^(.+?)\s*(=|->|→|↔|equals|is equal to)\s*(.+)$/i);
-    if (equation) {
-        return { kind: 'equation', labels: [equation[1], equation[3]], relation: equation[2] };
-    }
-
-    return { kind: 'highlight', labels: [statement] };
-}
-
-function getSlides({ title, explanation, keyPoints }: VisualLessonProps): LessonSlide[] {
-    const slides: LessonSlide[] = [
-        {
-            label: 'the big idea',
-            title: fitSlideText(title, 48),
-            body: fitSlideText(explanation, 150),
-            diagram: { kind: 'overview', labels: keyPoints.slice(0, 4) },
-        },
-    ];
-
-    keyPoints.forEach((point, index) => {
-        const diagram = getDiagram(point);
-        slides.push({
-            label: `key point ${index + 1}`,
-            title: {
-                'cause-effect': 'Why it happens',
-                parts: 'What it is made of',
-                comparison: 'Two sides of the story',
-                sequence: 'What happens first',
-                equation: 'How the pieces fit',
-                highlight: 'One thing to remember',
-                overview: 'The big idea',
-            }[diagram.kind],
-            body: fitSlideText(point, 150),
-            diagram,
-        });
-    });
-
-    return slides;
 }
 
 function DiagramCard({
@@ -251,13 +119,13 @@ function DiagramVisual({ diagram, frame }: { diagram: DiagramPlan; frame: number
                     ))}
                     <rect x="166" y="142" width="148" height="76" rx="22" fill="#2f6eed" />
                     <text x="240" y="188" fill="#ffffff" fontSize="14" fontWeight="700" textAnchor="middle">
-                        THE TOPIC
+                        {shortenLabel(diagram.center ?? 'THE TOPIC', 18).toUpperCase()}
                     </text>
                 </>
             );
             break;
         }
-        case 'cause-effect':
+        case 'cause_effect':
             caption = `cause ${diagram.relation ?? 'leads to'} effect`;
             content = (
                 <>
@@ -489,7 +357,7 @@ function SlideContent({ slide, frame, slideIndex }: { slide: LessonSlide; frame:
                     <DiagramVisual diagram={slide.diagram} frame={frame} />
                 </div>
             );
-        case 'cause-effect':
+        case 'cause_effect':
             return (
                 <div style={{ display: 'flex', height: '100%', flexDirection: 'column', alignItems: 'center' }}>
                     <p style={eyebrowStyle}>{slide.label} · cause and result</p>
@@ -569,7 +437,7 @@ function SlideContent({ slide, frame, slideIndex }: { slide: LessonSlide; frame:
                                 fontWeight: 800,
                             }}
                         >
-                            VS
+                            {shortenLabel(slide.diagram.relation ?? 'vs', 8).toUpperCase()}
                         </div>
                     </div>
                 </div>
@@ -772,9 +640,8 @@ function SlideContent({ slide, frame, slideIndex }: { slide: LessonSlide; frame:
     }
 }
 
-function LessonComposition({ title, explanation, keyPoints }: VisualLessonProps) {
+function LessonComposition({ slides }: VisualLessonProps) {
     const frame = useCurrentFrame();
-    const slides = getSlides({ title, explanation, keyPoints });
     const slideIndex = Math.min(Math.floor(frame / SLIDE_DURATION), slides.length - 1);
     const slide = slides[slideIndex];
     const localFrame = frame % SLIDE_DURATION;
@@ -861,13 +728,11 @@ function LessonComposition({ title, explanation, keyPoints }: VisualLessonProps)
     );
 }
 
-export default function VisualLesson({ title, explanation, keyPoints }: VisualLessonProps) {
-    const slides = getSlides({ title, explanation, keyPoints });
-
+export default function VisualLesson({ slides }: VisualLessonProps) {
     return (
         <Player
             component={LessonComposition}
-            inputProps={{ title, explanation, keyPoints }}
+            inputProps={{ slides }}
             durationInFrames={slides.length * SLIDE_DURATION}
             compositionWidth={1280}
             compositionHeight={720}

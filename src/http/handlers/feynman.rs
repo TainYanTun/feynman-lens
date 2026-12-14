@@ -35,30 +35,58 @@ pub async fn show() -> Page {
     inertia::render("Feynman", props! { llmConfigured => configured })
 }
 
-pub async fn analyze(Valid(input): Valid<TeachBack>) -> Json<Value> {
+pub async fn analyze(Valid(input): Valid<TeachBack>) -> Response {
     let quiz_count = input.quiz_count.unwrap_or(3);
     let outcome = feynman::analyze(&input.topic, input.notes.as_deref(), &input.explanation, quiz_count).await;
 
     match outcome {
-        Ok(Some(analysis)) => Json(json!({ "source": "llm", "analysis": analysis })),
-        Ok(None) => Json(json!({ "source": "demo" })),
+        Ok(Some(analysis)) => Json(json!({ "analysis": analysis })).into_response(),
+        Ok(None) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "code": "llm_not_configured" })),
+        )
+            .into_response(),
         Err(error) => {
+            let provider_status = error
+                .to_string()
+                .strip_prefix("the language model returned ")
+                .map(str::to_owned);
             tracing::warn!(%error, "feynman analysis failed");
 
-            Json(json!({ "source": "demo", "degraded": true }))
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "code": "llm_unavailable",
+                    "provider_status": provider_status,
+                })),
+            )
+                .into_response()
         }
     }
 }
 
-pub async fn youtube(Valid(input): Valid<YoutubeLink>) -> Json<Value> {
+pub async fn youtube(Valid(input): Valid<YoutubeLink>) -> Response {
     match feynman::explain_youtube(&input.url).await {
         Ok(explanation) => Json(json!({
             "source": "youtube",
             "explanation": explanation,
-        })),
-        Err(_error) => Json(json!({
-            "source": "youtube",
-            "error": "Could not read a transcript for that video.",
-        })),
+        }))
+        .into_response(),
+        Err(error) => {
+            let message = if error.to_string() == "youtube_transcript_too_long" {
+                "This video’s transcript is over the 50,000-character limit. Try a shorter video so the explanation can cover it in full."
+            } else {
+                "Could not generate an AI explanation for this video. Check that it has captions, then retry once."
+            };
+            tracing::warn!(%error, "feynman YouTube explanation failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "source": "youtube",
+                    "error": message,
+                })),
+            )
+                .into_response()
+        }
     }
 }

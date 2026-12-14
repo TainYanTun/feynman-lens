@@ -7,10 +7,197 @@ import {
     type QuizQuestion,
     type SessionRecord,
     type YoutubeExplanation,
+    type VideoPlace,
 } from './types';
 import { ArrowIcon, Badge, Button, Dot, Kbd, FeynmanScene, PlayIcon, cx } from './ui';
+import { WORLD_COUNTRY_PATHS } from './world-map';
 
 const VisualLesson = lazy(() => import('./visual-lesson'));
+
+type GeoPoint = readonly [latitude: number, longitude: number];
+type RobinsonRow = readonly [latitude: number, xScale: number, yScale: number];
+
+const ROBINSON: RobinsonRow[] = [
+    [0, 1, 0], [5, 0.9986, 0.062], [10, 0.9954, 0.124], [15, 0.99, 0.186], [20, 0.9822, 0.248],
+    [25, 0.973, 0.31], [30, 0.96, 0.372], [35, 0.9427, 0.434], [40, 0.9216, 0.4958],
+    [45, 0.8962, 0.5571], [50, 0.8679, 0.6176], [55, 0.835, 0.6769], [60, 0.7986, 0.7346],
+    [65, 0.7597, 0.7903], [70, 0.7186, 0.8435], [75, 0.6732, 0.8936], [80, 0.6213, 0.9394],
+    [85, 0.5722, 0.9761], [90, 0.5322, 1],
+];
+
+function inverseRobinson(x: number, y: number): GeoPoint {
+    const normalizedY = Math.min(1, Math.abs((y - 253.5) / 253.5));
+    let lower = ROBINSON[0];
+    let upper = ROBINSON[ROBINSON.length - 1];
+    for (let index = 1; index < ROBINSON.length; index += 1) {
+        if (ROBINSON[index][2] >= normalizedY) {
+            lower = ROBINSON[index - 1];
+            upper = ROBINSON[index];
+            break;
+        }
+    }
+    const progress = (normalizedY - lower[2]) / Math.max(upper[2] - lower[2], 0.0001);
+    const latitude = (lower[0] + (upper[0] - lower[0]) * progress) * (y < 253.5 ? 1 : -1);
+    const xScale = lower[1] + (upper[1] - lower[1]) * progress;
+    const longitude = Math.max(-180, Math.min(180, ((x - 500) / (500 * xScale)) * 180));
+    return [latitude, longitude];
+}
+
+const COUNTRY_RINGS = Object.entries(WORLD_COUNTRY_PATHS).flatMap(([code, path]) => {
+    const rings: GeoPoint[][] = [];
+    let ring: GeoPoint[] = [];
+    for (const match of path.matchAll(/[ML](-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)) {
+        if (match[0][0] === 'M' && ring.length > 2) {
+            rings.push(ring);
+            ring = [];
+        }
+        ring.push(inverseRobinson(Number(match[1]), Number(match[2])));
+    }
+    if (ring.length > 2) rings.push(ring);
+    return rings.map((points, index) => ({ key: `${code}-${index}`, points }));
+});
+
+function projectGeoPoint(
+    [latitude, longitude]: GeoPoint,
+    rotation: { latitude: number; longitude: number },
+    radius = 128,
+) {
+    const lat0 = rotation.latitude * (Math.PI / 180);
+    const lat = latitude * (Math.PI / 180);
+    const delta = (longitude - rotation.longitude) * (Math.PI / 180);
+    return {
+        x: 160 + radius * Math.cos(lat) * Math.sin(delta),
+        y: 160 - radius * (Math.cos(lat0) * Math.sin(lat) - Math.sin(lat0) * Math.cos(lat) * Math.cos(delta)),
+        depth: Math.sin(lat0) * Math.sin(lat) + Math.cos(lat0) * Math.cos(lat) * Math.cos(delta),
+    };
+}
+
+function projectGeoLine(points: GeoPoint[], rotation: { latitude: number; longitude: number }) {
+    let d = '';
+    let visible = false;
+    for (const coordinate of points) {
+        const point = projectGeoPoint(coordinate, rotation);
+        if (point.depth > 0) {
+            d += `${visible ? 'L' : 'M'}${point.x.toFixed(1)},${point.y.toFixed(1)}`;
+            visible = true;
+        } else {
+            visible = false;
+        }
+    }
+    return d;
+}
+
+const GRATICULE_LINES: GeoPoint[][] = [];
+for (let latitude = -75; latitude <= 75; latitude += 15) {
+    GRATICULE_LINES.push(Array.from({ length: 73 }, (_, index) => [latitude, index * 5 - 180] as const));
+}
+for (let longitude = -180; longitude < 180; longitude += 30) {
+    GRATICULE_LINES.push(Array.from({ length: 61 }, (_, index) => [index * 3 - 90, longitude] as const));
+}
+
+function VideoGlobe({ places, note }: { places: VideoPlace[]; note: string }) {
+    const [selectedName, setSelectedName] = useState(places[0]?.name ?? '');
+    const [rotation, setRotation] = useState({ latitude: 8, longitude: 0 });
+    const dragPoint = useRef<{ x: number; y: number } | null>(null);
+    const selected = places.find((place) => place.name === selectedName) ?? places[0] ?? null;
+
+    return (
+        <aside className="flex h-[400px] shrink-0 flex-col overflow-hidden border-b border-[var(--line)] bg-[var(--panel)] lg:h-auto lg:w-[420px] lg:border-b-0 lg:border-l xl:w-[460px]">
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--line)] px-4 py-3">
+                <div>
+                    <p className="font-mono text-[10px] tracking-[0.16em] text-[var(--subtle)] uppercase">video geography</p>
+                    <p className="mt-1 text-sm font-medium text-[var(--ink-strong)]">
+                        {places.length ? `${places.length} places in the story` : 'Geography in context'}
+                    </p>
+                </div>
+                <span className="font-mono text-[10px] text-[var(--subtle)]">{places.length ? 'AI identified' : 'no locations'}</span>
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 py-1 lg:justify-start lg:py-4">
+                <svg
+                    viewBox="0 0 320 320"
+                    role="img"
+                    aria-label={places.length ? `Interactive globe showing ${places.length} places from the video` : 'Interactive globe with no places highlighted'}
+                    onPointerDown={(event) => {
+                        dragPoint.current = { x: event.clientX, y: event.clientY };
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                    }}
+                    onPointerMove={(event) => {
+                        if (!dragPoint.current) return;
+                        const deltaX = event.clientX - dragPoint.current.x;
+                        const deltaY = event.clientY - dragPoint.current.y;
+                        dragPoint.current = { x: event.clientX, y: event.clientY };
+                        setRotation((value) => ({
+                            longitude: value.longitude - deltaX * 0.55,
+                            latitude: Math.max(-78, Math.min(78, value.latitude + deltaY * 0.45)),
+                        }));
+                    }}
+                    onPointerUp={() => { dragPoint.current = null; }}
+                    onPointerCancel={() => { dragPoint.current = null; }}
+                    className="h-[230px] w-auto max-w-full shrink-0 touch-none cursor-grab active:cursor-grabbing lg:h-[380px]"
+                >
+                    <defs>
+                        <radialGradient id="video-globe-fill" cx="34%" cy="28%" r="78%">
+                            <stop offset="0%" stopColor="#17364a" />
+                            <stop offset="100%" stopColor="#07111d" />
+                        </radialGradient>
+                        <clipPath id="video-globe-clip"><circle cx="160" cy="160" r="128" /></clipPath>
+                    </defs>
+                    <circle cx="160" cy="160" r="131" fill="none" stroke="#38bdf8" strokeOpacity=".25" />
+                    <circle cx="160" cy="160" r="128" fill="url(#video-globe-fill)" stroke="#67e8f9" strokeOpacity=".38" />
+                    <g clipPath="url(#video-globe-clip)">
+                        {COUNTRY_RINGS.map(({ key, points }) => {
+                            const projected = projectGeoLine(points, rotation);
+                            if (!projected) return null;
+                            const isVisible = points.every((point) => projectGeoPoint(point, rotation).depth > 0);
+                            return <path key={key} d={isVisible ? `${projected}Z` : projected} fill={isVisible ? '#174b3d' : 'none'} fillOpacity=".88" stroke="#8dbda7" strokeOpacity=".45" strokeWidth=".65" />;
+                        })}
+                        {GRATICULE_LINES.map((line, index) => (
+                            <path key={`grid-${index}`} d={projectGeoLine(line, rotation)} fill="none" stroke="#48b8c8" strokeOpacity=".18" strokeWidth=".65" />
+                        ))}
+                        {places.map((place, index) => {
+                            const point = projectGeoPoint([place.latitude, place.longitude], rotation);
+                            const active = selected?.name === place.name;
+                            if (point.depth <= 0) return null;
+                            return (
+                                <g key={`${place.name}-${index}`} role="button" tabIndex={0} aria-label={`${place.name}: ${place.significance}`} onClick={() => setSelectedName(place.name)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelectedName(place.name); }} className="cursor-pointer">
+                                    <circle cx={point.x} cy={point.y} r={active ? 12 : 9} fill="#22d3ee" fillOpacity=".2" />
+                                    <circle cx={point.x} cy={point.y} r={active ? 4.5 : 3.5} fill={active ? '#fef08a' : '#67e8f9'} stroke="#082f49" strokeWidth="1.5" />
+                                    <title>{place.name}: {place.significance}</title>
+                                </g>
+                            );
+                        })}
+                    </g>
+                </svg>
+                <p className="mb-1 shrink-0 font-mono text-[9px] tracking-wide text-[var(--subtle)]">drag to rotate</p>
+
+                {selected && places.length === 1 ? (
+                    <div className="w-full max-w-sm border-t border-[var(--line)] px-2 py-3 lg:mt-2">
+                        <p className="font-mono text-[10px] tracking-wider text-cyan-500 uppercase">{selected.name}</p>
+                        <p className="mt-1 text-xs leading-5 text-[var(--muted)]">{selected.significance}</p>
+                    </div>
+                ) : (
+                    <p className="w-full max-w-sm border-t border-[var(--line)] px-2 py-3 text-xs leading-5 text-[var(--muted)] lg:mt-2">
+                        {note || 'This video does not rely on a specific place. The globe stays available for videos where geography helps explain the story.'}
+                    </p>
+                )}
+
+                {places.length > 1 && (
+                    <ul className="max-h-56 w-full max-w-sm space-y-1 overflow-y-auto px-2 pb-2 lg:max-h-80">
+                        {places.map((place, index) => (
+                            <li key={`${place.name}-list-${index}`}>
+                                <button type="button" onClick={() => setSelectedName(place.name)} className={cx('w-full rounded px-2 py-2 text-left transition', selected?.name === place.name ? 'bg-cyan-400/10' : 'hover:bg-[var(--editor)]')}>
+                                    <span className="font-mono text-[10px] text-cyan-500">{String(index + 1).padStart(2, '0')} / {place.name}</span>
+                                    <span className="mt-0.5 block text-xs leading-5 text-[var(--muted)]">{place.significance}</span>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </div>
+        </aside>
+    );
+}
 
 const PANE_HEADER =
     'flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--panel)] pr-2';
@@ -296,6 +483,7 @@ export function HomeScreen({
 export function TeachBackScreen({
     topic,
     explanation,
+    submitError,
     loading,
     quizCount,
     onExplanation,
@@ -305,6 +493,7 @@ export function TeachBackScreen({
 }: {
     topic: string;
     explanation: string;
+    submitError: string;
     loading: boolean;
     quizCount: number;
     onExplanation: (value: string) => void;
@@ -494,6 +683,14 @@ export function TeachBackScreen({
                                     {voiceMessage}
                                 </p>
                             )}
+                            {submitError && (
+                                <p
+                                    role="alert"
+                                    className="mt-3 rounded-[4px] border border-[var(--red)]/40 bg-[var(--red-wash)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--red)]"
+                                >
+                                    {submitError}
+                                </p>
+                            )}
                             <div className="mt-3 flex items-center justify-between gap-3">
                                 <label htmlFor="quiz-count" className="font-mono text-[11px] text-[var(--subtle)]">
                                     quiz questions
@@ -602,12 +799,6 @@ export function TeachBackScreen({
     );
 }
 
-function gapLabel(type: Gap['type']) {
-    if (type === 'misconception') return 'wrong idea';
-    if (type === 'missing') return 'missing detail';
-    return 'needs more clarity';
-}
-
 function renderMarkedLine(line: string, gaps: Gap[]) {
     let found: { gap: Gap; at: number } | null = null;
 
@@ -642,22 +833,22 @@ export function FeedbackScreen({
     topic,
     explanation,
     analysis,
-    source,
-    degraded,
     onRetry,
     onQuiz,
 }: {
     topic: string;
     explanation: string;
     analysis: Analysis;
-    source: 'llm' | 'demo' | null;
-    degraded: boolean;
     onRetry: () => void;
     onQuiz: () => void;
 }) {
     const filename = topic;
     const lines = explanation.split('\n');
     const marks: Record<number, 'red'> = {};
+    const missedCriteria = EXPLANATION_RUBRIC.map((criterion) => {
+        const result = analysis.rubric.find((item) => item.criterion === criterion.id);
+        return { ...criterion, earned: result?.earned ?? 0, feedback: result?.feedback ?? criterion.prompt };
+    }).filter((criterion) => criterion.earned < criterion.points);
 
     lines.forEach((line, index) => {
         const hit = analysis.gaps.some((gap) => gap.quote && line.toLowerCase().includes(gap.quote.toLowerCase()));
@@ -667,8 +858,6 @@ export function FeedbackScreen({
         }
     });
 
-    const matched = Object.keys(marks).length;
-
     return (
         <div className="animate-rise flex h-full flex-col">
             <PaneHeader
@@ -676,11 +865,9 @@ export function FeedbackScreen({
                 path="practice"
                 meta={
                     <>
-                        <Badge tone={degraded ? 'yellow' : source === 'llm' ? 'blue' : 'neutral'}>
-                            {degraded ? 'check unavailable' : source === 'llm' ? 'smart check' : 'practice'}
-                        </Badge>
+                        <Badge tone="blue">AI assessment</Badge>
                         <span className="hidden font-mono text-[11px] text-[var(--red)] sm:inline">
-                            {analysis.gaps.length} {analysis.gaps.length === 1 ? 'thing to fix' : 'things to fix'}
+                            {missedCriteria.length} {missedCriteria.length === 1 ? 'area to build' : 'areas to build'}
                         </span>
                     </>
                 }
@@ -747,26 +934,25 @@ export function FeedbackScreen({
                         </div>
                     </div>
 
-                    {matched === 0 && analysis.gaps.length > 0 && (
-                        <p className="border-b border-[var(--line)] px-4 py-2 font-mono text-[11px] text-[var(--subtle)]">
-                            {'// read through the points to review →'}
-                        </p>
-                    )}
-
                     <div className="border-b border-[var(--line)] px-4 py-4">
                         <div className="mb-2 flex items-center justify-between">
-                            <p className="font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                                clearer explanation
-                            </p>
+                            <div>
+                                <p className="font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                                    reference explanation
+                                </p>
+                                <p className="mt-1 font-mono text-[11px] text-[var(--muted)]">
+                                    Use this as one accurate way to explain the topic. Your wording can differ.
+                                </p>
+                            </div>
                             <ReadAloudButton text={`${analysis.simpleVersion} ${analysis.analogy}`} />
                         </div>
                         <div className="overflow-hidden rounded-[5px] border border-[var(--line)] font-mono text-[12px] leading-6">
                             <p className="border-b border-[var(--line)] bg-[var(--green-wash)] px-3 py-1.5 text-[var(--ink)]">
-                                <span className="mr-2 text-[var(--green)]">+</span>
+                                <span className="mr-2 text-[var(--green)]">example</span>
                                 {analysis.simpleVersion}
                             </p>
                             <p className="bg-[var(--panel)] px-3 py-1.5 text-[var(--muted)]">
-                                <span className="mr-2 text-[var(--subtle)]">#</span>
+                                <span className="mr-2 text-[var(--subtle)]">memory hook</span>
                                 {analysis.analogy}
                             </p>
                         </div>
@@ -791,27 +977,53 @@ export function FeedbackScreen({
 
                 <aside className="border-t border-[var(--line)] bg-[var(--panel)] lg:w-72 lg:shrink-0 lg:border-t-0 lg:border-l">
                     <div className="flex h-9 items-center justify-between border-b border-[var(--line)] px-3 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                        things to work on <span>{analysis.gaps.length}</span>
+                        next learning steps <span>{missedCriteria.length}</span>
                     </div>
-                    <ul className="divide-y divide-[var(--line)] lg:max-h-[52vh] lg:overflow-y-auto">
-                        {analysis.gaps.map((gap, index) => (
-                            <li key={index} className="flex gap-2 px-3 py-2.5 font-mono text-[11px] leading-relaxed">
-                                <span className="mt-[2px] text-[var(--red)]">●</span>
-                                <div className="min-w-0">
-                                    <p className="text-[var(--ink)]">{gapLabel(gap.type)}</p>
-                                    <p className="mt-0.5 line-clamp-2 text-[var(--subtle)]">
-                                        {gap.quote || gap.correction}
-                                    </p>
-                                </div>
-                            </li>
-                        ))}
-                    </ul>
+                    {missedCriteria.length ? (
+                        <ul className="divide-y divide-[var(--line)] lg:max-h-[52vh] lg:overflow-y-auto">
+                            {missedCriteria.map((criterion) => (
+                                <li key={criterion.id} className="px-3 py-2.5 font-mono text-[11px] leading-relaxed">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                        <p className="text-[var(--ink)]">{criterion.label}</p>
+                                        <span className="shrink-0 text-[var(--red)]">
+                                            {criterion.points - criterion.earned} pts available
+                                        </span>
+                                    </div>
+                                    <p className="mt-1 text-[var(--subtle)]">{criterion.feedback}</p>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="px-3 py-3 font-mono text-[11px] leading-relaxed text-[var(--muted)]">
+                            All five rubric requirements are covered. Try the quick check to test your understanding.
+                        </p>
+                    )}
+                    {analysis.gaps.length > 0 && (
+                        <section className="border-t border-[var(--line)]">
+                            <h2 className="px-3 py-2 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                                corrections
+                            </h2>
+                            <ul className="divide-y divide-[var(--line)]">
+                                {analysis.gaps.map((gap, index) => (
+                                    <li
+                                        key={`${gap.type}-${index}`}
+                                        className="px-3 py-2.5 font-mono text-[11px] leading-relaxed"
+                                    >
+                                        {gap.quote && <p className="text-[var(--red)]">“{gap.quote}”</p>}
+                                        <p className={gap.quote ? 'mt-1 text-[var(--ink)]' : 'text-[var(--ink)]'}>
+                                            {gap.correction}
+                                        </p>
+                                    </li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
                 </aside>
             </div>
 
             <div className={STATUS_BAR}>
                 <span>
-                    {analysis.gaps.length} {analysis.gaps.length === 1 ? 'thing to work on' : 'things to work on'} ·{' '}
+                    {missedCriteria.length} {missedCriteria.length === 1 ? 'area to build' : 'areas to build'} ·{' '}
                     {analysis.score}/100
                 </span>
                 <div className="flex items-center gap-2">
@@ -979,103 +1191,209 @@ export function VideoExplanationScreen({
     onBack: () => void;
     onTeachBack: () => void;
 }) {
-    const [showVisualLesson, setShowVisualLesson] = useState(false);
+    const [showVisualLesson, setShowVisualLesson] = useState(true);
 
     return (
         <div className="animate-rise flex h-full flex-col">
             <PaneHeader
                 file="YouTube video"
-                path="clear explanation"
-                meta={<Badge tone="blue">transcript found</Badge>}
+                path="video story"
+                meta={<Badge tone="cyan">{video.slides.length} scenes</Badge>}
             />
 
-            <div className="flex-1 overflow-y-auto px-5 py-8 sm:px-8">
-                <article className="mx-auto max-w-4xl">
-                    <p className="font-mono text-[11px] text-[var(--subtle)]">what this video explains</p>
-                    <h1 className="mt-2 text-2xl leading-tight font-semibold tracking-tight text-[var(--ink-strong)]">
-                        {video.title}
-                    </h1>
+            <div className="flex min-h-0 flex-1 flex-col-reverse overflow-hidden lg:flex-row">
+                <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-7">
+                    <article className="mx-auto max-w-5xl space-y-8 pb-6">
+                        <header className="relative isolate overflow-hidden rounded-2xl bg-[#101827] px-5 py-7 text-white shadow-xl sm:px-8 sm:py-9">
+                            <div
+                                aria-hidden
+                                className="absolute -top-24 right-0 -z-10 h-72 w-72 rounded-full bg-cyan-400/20 blur-3xl"
+                            />
+                            <div
+                                aria-hidden
+                                className="absolute -bottom-32 left-1/3 -z-10 h-72 w-72 rounded-full bg-indigo-500/25 blur-3xl"
+                            />
+                            <div className="grid gap-9 lg:grid-cols-[1.15fr_0.85fr] lg:items-end">
+                                <div>
+                                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tracking-[0.18em] text-cyan-200 uppercase">
+                                        <span>Feynman Lens</span>
+                                        <span className="text-white/30">/</span>
+                                        <span>video field guide</span>
+                                    </div>
+                                    <h1 className="mt-5 max-w-3xl text-3xl leading-[1.08] font-semibold tracking-tight sm:text-5xl">
+                                        {video.title}
+                                    </h1>
+                                    <div className="mt-7 max-w-2xl border-l-2 border-cyan-300 pl-4 sm:pl-5">
+                                        <p className="font-mono text-[11px] tracking-[0.16em] text-cyan-200 uppercase">
+                                            the premise
+                                        </p>
+                                        <p className="mt-2 text-base leading-7 text-white/90 sm:text-lg">{video.premise}</p>
+                                    </div>
+                                    <p className="mt-5 max-w-2xl text-sm leading-6 text-white/65">
+                                        <span className="mr-2 font-mono text-cyan-200 uppercase">the goal</span>
+                                        {video.goal}
+                                    </p>
+                                </div>
 
-                    <section className="mt-6 rounded-[6px] border border-[var(--line)] bg-[var(--editor)] px-4 py-4">
-                        <h2 className="font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                            simple explanation
-                        </h2>
-                        <p className="mt-3 text-[15px] leading-7 text-[var(--ink)] whitespace-pre-line">
-                            {video.explanation}
-                        </p>
-                    </section>
+                                <div className="rounded-xl border border-white/10 bg-white/[0.06] p-4 backdrop-blur-sm sm:p-5">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <p className="font-mono text-[11px] tracking-[0.16em] text-white/55 uppercase">
+                                            the story path
+                                        </p>
+                                        <span className="font-mono text-[11px] text-cyan-200">
+                                            {video.slides.length} scenes
+                                        </span>
+                                    </div>
+                                    <ol className="mt-4 space-y-0">
+                                        {video.slides.slice(0, 4).map((slide, index) => (
+                                            <li key={`${slide.title}-${index}`} className="relative flex gap-3 pb-4 last:pb-0">
+                                                {index < Math.min(video.slides.length, 4) - 1 && (
+                                                    <span
+                                                        aria-hidden
+                                                        className="absolute top-6 left-[11px] h-[calc(100%-12px)] w-px bg-white/15"
+                                                    />
+                                                )}
+                                                <span className="relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-cyan-200/40 bg-[#17283b] font-mono text-[10px] text-cyan-100">
+                                                    {String(index + 1).padStart(2, '0')}
+                                                </span>
+                                                <span className="min-w-0 pt-0.5">
+                                                    <span className="block font-mono text-[10px] tracking-wide text-white/45 uppercase">
+                                                        {slide.label}
+                                                    </span>
+                                                    <span className="mt-0.5 block text-sm leading-5 font-medium text-white/90">
+                                                        {slide.title}
+                                                    </span>
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ol>
+                                    {video.slides.length > 4 && (
+                                        <p className="mt-4 border-t border-white/10 pt-3 font-mono text-[10px] text-white/45">
+                                            + {video.slides.length - 4} more scenes in the visual story
+                                        </p>
+                                    )}
+                                </div>
+                            </div>
+                        </header>
 
-                    <section className="mt-4 rounded-[6px] border border-[var(--line)] px-4 py-4">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                                <h2 className="font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                                    visual lesson
+                        <section className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--editor)] shadow-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] px-5 py-4 sm:px-6">
+                                <div className="flex items-center gap-3">
+                                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--blue-wash)] text-[var(--blue)]">
+                                        <PlayIcon />
+                                    </span>
+                                    <div>
+                                        <p className="font-mono text-[10px] tracking-[0.16em] text-[var(--subtle)] uppercase">
+                                            watch the idea unfold
+                                        </p>
+                                        <p className="mt-0.5 text-sm font-medium text-[var(--ink-strong)]">
+                                            A visual story shaped around this video
+                                        </p>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowVisualLesson((show) => !show)}
+                                    aria-expanded={showVisualLesson}
+                                    className="rounded-md border border-[var(--line-strong)] px-3 py-1.5 font-mono text-[11px] text-[var(--muted)] transition hover:border-[var(--blue)] hover:text-[var(--blue)]"
+                                >
+                                    {showVisualLesson ? 'hide animation' : 'show animation'}
+                                </button>
+                            </div>
+                            {showVisualLesson && (
+                                <div className="bg-slate-950 p-2 sm:p-4">
+                                    <Suspense
+                                        fallback={
+                                            <div className="flex aspect-video items-center justify-center font-mono text-sm text-white/60">
+                                                building the visual story…
+                                            </div>
+                                        }
+                                    >
+                                        <VisualLesson slides={video.slides} />
+                                    </Suspense>
+                                </div>
+                            )}
+                        </section>
+
+                        <section className="grid gap-6 lg:grid-cols-[0.7fr_1.3fr] lg:gap-12">
+                            <div className="lg:sticky lg:top-6 lg:self-start">
+                                <p className="font-mono text-[11px] tracking-[0.16em] text-[var(--blue)] uppercase">
+                                    01 / the through-line
+                                </p>
+                                <h2 className="mt-2 text-2xl leading-tight font-semibold tracking-tight text-[var(--ink-strong)]">
+                                    What the whole video is saying
                                 </h2>
-                                <p className="mt-1 text-[13px] text-[var(--muted)]">
-                                    Watch a short animation of the main ideas.
+                                <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
+                                    A plain-language explanation that connects the opening idea to the conclusion.
                                 </p>
                             </div>
-                            <Button
-                                variant="outline"
-                                onClick={() => setShowVisualLesson((show) => !show)}
-                                aria-expanded={showVisualLesson}
-                            >
-                                {showVisualLesson ? (
-                                    'hide lesson'
-                                ) : (
-                                    <>
-                                        <PlayIcon /> watch lesson
-                                    </>
-                                )}
-                            </Button>
-                        </div>
-                        {showVisualLesson && (
-                            <div className="mt-4 overflow-hidden rounded-[5px] border border-[var(--line)]">
-                                <Suspense
-                                    fallback={
-                                        <div className="flex aspect-video items-center justify-center font-mono text-[12px] text-[var(--muted)]">
-                                            loading visual lesson…
-                                        </div>
-                                    }
-                                >
-                                    <VisualLesson
-                                        title={video.title}
-                                        explanation={video.explanation}
-                                        keyPoints={video.keyPoints}
-                                    />
-                                </Suspense>
+                            <div className="border-l-2 border-[var(--line-strong)] pl-5 sm:pl-7">
+                                <p className="text-sm leading-7 whitespace-pre-line text-[var(--ink)] sm:text-base">
+                                    {video.explanation}
+                                </p>
                             </div>
-                        )}
-                    </section>
-
-                    {video.keyPoints.length > 0 && (
-                        <section className="mt-4 rounded-[6px] border border-[var(--line)] px-4 py-4">
-                            <h2 className="font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                                key points
-                            </h2>
-                            <ul className="mt-3 space-y-2">
-                                {video.keyPoints.map((point, index) => (
-                                    <li
-                                        key={`${point}-${index}`}
-                                        className="flex gap-2 text-[14px] leading-6 text-[var(--ink)]"
-                                    >
-                                        <span className="shrink-0 text-[var(--blue)]">{index + 1}.</span>
-                                        <span>{point}</span>
-                                    </li>
-                                ))}
-                            </ul>
                         </section>
-                    )}
 
-                    <div className="mt-6 flex flex-wrap gap-2">
-                        <Button onClick={onTeachBack}>
-                            explain this topic myself <ArrowIcon />
-                        </Button>
-                        <Button variant="outline" onClick={onBack}>
-                            back
-                        </Button>
-                    </div>
-                </article>
+                        {video.keyPoints.length > 0 && (
+                            <section className="rounded-2xl border border-[var(--line)] bg-[var(--panel)] px-5 py-6 sm:px-7 sm:py-8">
+                                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--line)] pb-4">
+                                    <div>
+                                        <p className="font-mono text-[11px] tracking-[0.16em] text-[var(--blue)] uppercase">
+                                            02 / what matters
+                                        </p>
+                                        <h2 className="mt-2 text-2xl font-semibold tracking-tight text-[var(--ink-strong)]">
+                                            The ideas worth keeping
+                                        </h2>
+                                    </div>
+                                    <span className="font-mono text-[11px] text-[var(--subtle)]">
+                                        {video.keyPoints.length} takeaways
+                                    </span>
+                                </div>
+                                <ol className="mt-2 grid gap-x-8 sm:grid-cols-2">
+                                    {video.keyPoints.map((point, index) => (
+                                        <li
+                                            key={`${point.title}-${index}`}
+                                            className="grid grid-cols-[42px_1fr] gap-3 border-b border-[var(--line)] py-5 last:border-b-0 sm:[&:nth-last-child(2)]:border-b-0"
+                                        >
+                                            <span className="pt-0.5 font-mono text-xl font-medium text-[var(--blue)]/70">
+                                                {String(index + 1).padStart(2, '0')}
+                                            </span>
+                                            <div>
+                                                <h3 className="text-base leading-6 font-semibold text-[var(--ink-strong)]">
+                                                    {point.title}
+                                                </h3>
+                                                <p className="mt-1.5 text-sm leading-6 text-[var(--ink)]">{point.detail}</p>
+                                                <p className="mt-3 border-l border-[var(--blue)]/50 pl-3 text-xs leading-5 text-[var(--muted)]">
+                                                    {point.significance}
+                                                </p>
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ol>
+                            </section>
+                        )}
+
+                        <footer className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--line)] bg-[var(--editor)] px-5 py-5 sm:px-7">
+                            <div>
+                                <p className="font-mono text-[10px] tracking-[0.16em] text-[var(--subtle)] uppercase">
+                                    your turn
+                                </p>
+                                <p className="mt-1 text-base font-medium text-[var(--ink-strong)]">
+                                    Can you explain the main idea in your own words?
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                                <Button onClick={onTeachBack}>
+                                    try the Feynman exercise <ArrowIcon />
+                                </Button>
+                                <Button variant="outline" onClick={onBack}>
+                                    choose another video
+                                </Button>
+                            </div>
+                        </footer>
+                    </article>
+                </main>
+                <VideoGlobe places={video.places ?? []} note={video.geographyNote ?? ''} />
             </div>
         </div>
     );
@@ -1096,7 +1414,12 @@ export function SavedScreen({
     onAnother: () => void;
     onCards: () => void;
 }) {
-    const gap = analysis.gaps[0];
+    const nextCriterion = EXPLANATION_RUBRIC.map((criterion) => {
+        const result = analysis.rubric.find((item) => item.criterion === criterion.id);
+        return { ...criterion, earned: result?.earned ?? 0, feedback: result?.feedback ?? criterion.prompt };
+    })
+        .filter((criterion) => criterion.earned < criterion.points)
+        .sort((left, right) => right.points - right.earned - (left.points - left.earned))[0];
     const cleared = quizCorrect === quizTotal && analysis.score >= 80;
 
     return (
@@ -1125,19 +1448,20 @@ export function SavedScreen({
                             </span>
                         </div>
                         <div className="flex items-center justify-between border-b border-[var(--line)] px-3 py-2">
-                            <span className="text-[var(--subtle)]">ideas to review</span>
-                            <span className="text-[var(--ink-strong)]">{analysis.gaps.length}</span>
+                            <span className="text-[var(--subtle)]">points still available</span>
+                            <span className="text-[var(--ink-strong)]">{100 - analysis.score}</span>
                         </div>
-                        {gap && (
-                            <div className="px-3 py-2">
-                                <p className="text-[var(--subtle)]">thing to remember</p>
-                                <p className="mt-1 text-[var(--red)]">{gap.quote || analysis.summary}</p>
-                                <p className="mt-1 text-[var(--ink)]">
-                                    <span className="text-[var(--green)]">fix&nbsp;</span>
-                                    {gap.correction}
-                                </p>
-                            </div>
-                        )}
+                        <div className="px-3 py-2">
+                            <p className="text-[var(--subtle)]">a useful next step</p>
+                            {nextCriterion ? (
+                                <>
+                                    <p className="mt-1 text-[var(--ink-strong)]">{nextCriterion.label}</p>
+                                    <p className="mt-1 text-[var(--muted)]">{nextCriterion.feedback}</p>
+                                </>
+                            ) : (
+                                <p className="mt-1 text-[var(--green)]">All five rubric requirements are covered.</p>
+                            )}
+                        </div>
                     </div>
 
                     <div className="mt-6 flex flex-wrap items-center gap-2">
@@ -1160,16 +1484,19 @@ export function ReviewScreen({
     onReview,
     onRemove,
     onStart,
+    onOpenSession,
 }: {
     cards: CardRecord[];
     sessions: SessionRecord[];
     onReview: (card: CardRecord) => void;
     onRemove: (id: string) => void;
     onStart: () => void;
+    onOpenSession: (session: SessionRecord) => void;
 }) {
     const [tab, setTab] = useState<'cards' | 'log'>('cards');
-    const average = sessions.length
-        ? Math.round(sessions.reduce((sum, session) => sum + session.score, 0) / sessions.length)
+    const scoredSessions = sessions.filter((session) => !session.youtube);
+    const average = scoredSessions.length
+        ? Math.round(scoredSessions.reduce((sum, session) => sum + session.score, 0) / scoredSessions.length)
         : 0;
 
     return (
@@ -1264,7 +1591,7 @@ export function ReviewScreen({
                                 </span>
                                 <span>
                                     average score{' '}
-                                    <span className="text-[var(--ink-strong)]">{sessions.length ? average : '—'}</span>
+                                    <span className="text-[var(--ink-strong)]">{scoredSessions.length ? average : '—'}</span>
                                 </span>
                             </div>
                             {sessions.length === 0 ? (
@@ -1284,16 +1611,24 @@ export function ReviewScreen({
                                                             day: '2-digit',
                                                         })}
                                                     </span>
-                                                    <span className="w-32 shrink-0 truncate text-[var(--ink)]">
-                                                        {session.topic}
-                                                    </span>
-                                                    <span className="text-[var(--blue)]" aria-hidden>
-                                                        {'▇'.repeat(bars)}
-                                                        <span className="text-[var(--line)]">
-                                                            {'▇'.repeat(10 - bars)}
+                                                    <button type="button" onClick={() => onOpenSession(session)} className="flex min-w-0 flex-1 items-baseline gap-3 text-left hover:text-[var(--blue)]">
+                                                        <span className="w-32 shrink-0 truncate text-[var(--ink)]">
+                                                            {session.topic}
                                                         </span>
-                                                    </span>
-                                                    <span className="ml-auto text-[var(--muted)]">{session.score}</span>
+                                                        {session.youtube ? (
+                                                            <span className="text-[var(--blue)]">▶ video</span>
+                                                        ) : (
+                                                            <>
+                                                                <span className="text-[var(--blue)]" aria-hidden>
+                                                                    {'▇'.repeat(bars)}
+                                                                    <span className="text-[var(--line)]">
+                                                                        {'▇'.repeat(10 - bars)}
+                                                                    </span>
+                                                                </span>
+                                                                <span className="ml-auto text-[var(--muted)]">{session.score}</span>
+                                                            </>
+                                                        )}
+                                                    </button>
                                                 </li>
                                             );
                                         })}

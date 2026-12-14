@@ -15,10 +15,25 @@ export interface RubricScore {
 
 export const EXPLANATION_RUBRIC = [
     { id: 'core_idea', label: 'Core idea', points: 20, prompt: 'What is it? State the central idea plainly.' },
-    { id: 'how_it_works', label: 'How it works', points: 25, prompt: 'How does it happen? Explain the steps or mechanism.' },
-    { id: 'why_it_happens', label: 'Why it happens', points: 20, prompt: 'Why does it happen? Name the cause or purpose.' },
+    {
+        id: 'how_it_works',
+        label: 'How it works',
+        points: 25,
+        prompt: 'How does it happen? Explain the steps or mechanism.',
+    },
+    {
+        id: 'why_it_happens',
+        label: 'Why it happens',
+        points: 20,
+        prompt: 'Why does it happen? Name the cause or purpose.',
+    },
     { id: 'example', label: 'Concrete example', points: 20, prompt: 'Show it in action with a specific example.' },
-    { id: 'precision', label: 'Important detail', points: 15, prompt: 'Add a key condition, limit, or common misconception.' },
+    {
+        id: 'precision',
+        label: 'Important detail',
+        points: 15,
+        prompt: 'Add a key condition, limit, or common misconception.',
+    },
 ] as const;
 
 export interface QuizQuestion {
@@ -40,12 +55,6 @@ export interface Analysis {
     quiz: QuizQuestion[];
 }
 
-export interface AnalyzeResponse {
-    source: 'llm' | 'demo';
-    analysis?: Analysis;
-    degraded?: boolean;
-}
-
 export interface CardRecord {
     id: string;
     topic: string;
@@ -60,12 +69,47 @@ export interface SessionRecord {
     topic: string;
     score: number;
     createdAt: string;
+    youtube?: YoutubeExplanation;
+}
+
+export type LessonDiagramKind = 'overview' | 'cause_effect' | 'parts' | 'comparison' | 'sequence' | 'equation' | 'highlight';
+
+export interface LessonDiagram {
+    kind: LessonDiagramKind;
+    labels: string[];
+    relation?: string;
+    center?: string;
+}
+
+export interface LessonSlide {
+    label: string;
+    title: string;
+    body: string;
+    diagram: LessonDiagram;
+}
+
+export interface VideoKeyPoint {
+    title: string;
+    detail: string;
+    significance: string;
+}
+
+export interface VideoPlace {
+    name: string;
+    latitude: number;
+    longitude: number;
+    significance: string;
 }
 
 export interface YoutubeExplanation {
     title: string;
+    premise: string;
+    goal: string;
     explanation: string;
-    keyPoints: string[];
+    keyPoints: VideoKeyPoint[];
+    slides: LessonSlide[];
+    geographyNote: string;
+    places: VideoPlace[];
     transcript: string;
 }
 

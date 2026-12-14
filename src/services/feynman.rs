@@ -5,6 +5,8 @@ use serde_json::json;
 
 use crate::config::services::Llm;
 
+const MAX_YOUTUBE_TRANSCRIPT_CHARS: usize = 50_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
@@ -66,9 +68,63 @@ pub enum QuizKind {
 #[serde(rename_all = "camelCase")]
 pub struct YoutubeExplanation {
     pub title: String,
+    pub premise: String,
+    pub goal: String,
     pub explanation: String,
-    pub key_points: Vec<String>,
+    pub key_points: Vec<VideoKeyPoint>,
+    pub slides: Vec<LessonSlide>,
+    pub geography_note: String,
+    pub places: Vec<VideoPlace>,
     pub transcript: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoKeyPoint {
+    pub title: String,
+    pub detail: String,
+    pub significance: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPlace {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub significance: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonSlide {
+    pub label: String,
+    pub title: String,
+    pub body: String,
+    pub diagram: LessonDiagram,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonDiagram {
+    pub kind: LessonDiagramKind,
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LessonDiagramKind {
+    Overview,
+    CauseEffect,
+    Parts,
+    Comparison,
+    Sequence,
+    Equation,
+    Highlight,
 }
 
 pub async fn analyze(
@@ -84,25 +140,31 @@ pub async fn analyze(
     }
 
     let key = config.api_key.as_deref().unwrap_or_default();
+    let mut request_body = json!({
+        "model": config.model,
+        "temperature": 0.4,
+        "max_completion_tokens": 1200 + quiz_count as u16 * 120,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            { "role": "system", "content": SYSTEM_PROMPT },
+            {
+                "role": "user",
+                "content": format!(
+                    "{}\n\nCreate exactly {quiz_count} quiz questions.",
+                    user_prompt(topic, notes, explanation)
+                )
+            },
+        ],
+    });
+    if config.model == "meta/muse-ember-1.1:free" {
+        request_body["reasoning"] = json!({ "effort": "minimal" });
+    }
+
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(key)
         .accept_json()
         .timeout(45.seconds())
-        .json(json!({
-            "model": config.model,
-            "temperature": 0.4,
-            "response_format": { "type": "json_object" },
-            "messages": [
-                { "role": "system", "content": SYSTEM_PROMPT },
-                {
-                    "role": "user",
-                    "content": format!(
-                        "{}\n\nCreate exactly {quiz_count} quiz questions.",
-                        user_prompt(topic, notes, explanation)
-                    )
-                },
-            ],
-        }))
+        .json(request_body)
         .await?;
 
     if response.client_error() || response.server_error() {
@@ -113,11 +175,30 @@ pub async fn analyze(
     }
 
     let completion: ChatCompletion = response.json()?;
-    let content = completion
-        .choices
-        .first()
-        .and_then(|choice| choice.message.content.as_deref())
-        .unwrap_or("");
+    let choice = completion.choices.first().ok_or_else(|| {
+        laravel::Error::msg(format!(
+            "the language model returned no choices (model={}, prompt_tokens={}, completion_tokens={})",
+            completion.model.as_deref().unwrap_or("unknown"),
+            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
+            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
+        ))
+    })?;
+    let content = choice.message.content.as_deref().unwrap_or("");
+    if content.trim().is_empty() {
+        let finish_reason = choice.finish_reason.as_deref().unwrap_or("unknown");
+        let reasoning_tokens = completion
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.completion_tokens_details.as_ref())
+            .and_then(|details| details.reasoning_tokens)
+            .unwrap_or(0);
+        return Err(laravel::Error::msg(format!(
+            "the language model returned empty content (finish_reason={finish_reason}, model={}, prompt_tokens={}, completion_tokens={}, reasoning_tokens={reasoning_tokens})",
+            completion.model.as_deref().unwrap_or("unknown"),
+            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
+            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
+        )));
+    }
 
     let mut analysis: Analysis =
         serde_json::from_str(content).map_err(|error| laravel::Error::msg(format!("invalid model output: {error}")))?;
@@ -154,21 +235,17 @@ pub async fn explain_youtube(url: &str) -> laravel::Result<YoutubeExplanation> {
         .await
         .unwrap_or_else(|_| "YouTube video".to_string());
     let transcript = youtube_transcript(&video_id).await?;
+    if transcript.chars().count() > MAX_YOUTUBE_TRANSCRIPT_CHARS {
+        return Err(laravel::Error::msg("youtube_transcript_too_long"));
+    }
 
     let app_config = laravel::config();
     let config = app_config.section::<Llm>();
-    if config.is_configured() {
-        if let Ok(Some(result)) = explain_transcript_with_llm(&title, &transcript, &config).await {
-            return Ok(result);
-        }
+    if !config.is_configured() {
+        return Err(laravel::Error::msg("AI explanation is not configured."));
     }
 
-    Ok(YoutubeExplanation {
-        title,
-        explanation: explain_transcript_offline(&transcript),
-        key_points: transcript_key_points(&transcript),
-        transcript,
-    })
+    explain_transcript_with_llm(&title, &transcript, &config).await
 }
 
 fn user_prompt(topic: &str, notes: Option<&str>, explanation: &str) -> String {
@@ -239,7 +316,7 @@ async fn youtube_title(video_id: &str) -> laravel::Result<String> {
         "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
     ))
     .accept_json()
-    .timeout(15.seconds())
+    .timeout(8.seconds())
     .await?;
 
     if !response.successful() {
@@ -255,7 +332,7 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
         client::post("https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8")
             .header("User-Agent", "com.google.android.youtube/20.10.38")
             .accept_json()
-            .timeout(20.seconds())
+            .timeout(12.seconds())
             .json(json!({
                 "context": {
                     "client": {
@@ -293,7 +370,7 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
     let response = client::get(format!("https://www.youtube.com/watch?v={video_id}&hl=en"))
         .header("User-Agent", "Mozilla/5.0")
         .accept("text/html")
-        .timeout(20.seconds())
+        .timeout(12.seconds())
         .await?;
 
     if !response.successful() {
@@ -331,7 +408,7 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
 }
 
 async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> Option<String> {
-    for track in tracks {
+    for track in tracks.iter().take(2) {
         let Some(base_url) = track["baseUrl"].as_str() else {
             continue;
         };
@@ -341,7 +418,7 @@ async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> Option<String> {
         let separator = if base_url.contains('?') { "&" } else { "?" };
         let caption_url = format!("{base_url}{separator}fmt=srv3");
 
-        let Ok(response) = client::get(caption_url).accept("text/xml").timeout(20.seconds()).await else {
+        let Ok(response) = client::get(caption_url).accept("text/xml").timeout(12.seconds()).await else {
             continue;
         };
         if !response.successful() {
@@ -493,66 +570,44 @@ fn clean_vtt(vtt: &str) -> String {
     output.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn explain_transcript_offline(transcript: &str) -> String {
-    let clean = transcript.split_whitespace().collect::<Vec<_>>().join(" ");
-    let words = clean.split_whitespace().collect::<Vec<_>>();
-
-    if words.len() <= 120 {
-        return format!("This video mainly explains: {clean}");
-    }
-
-    let preview = words[..360.min(words.len())].join(" ");
-    format!("This video explains the topic step by step. In plain terms: {preview}")
-}
-
-fn transcript_key_points(transcript: &str) -> Vec<String> {
-    let mut points = Vec::new();
-    for sentence in transcript
-        .split(['.', '!', '?'])
-        .map(str::trim)
-        .filter(|sentence| sentence.len() >= 35)
-    {
-        if points.len() == 4 {
-            break;
-        }
-        points.push(format!("{}.", sentence.trim_end_matches('.')));
-    }
-    if points.is_empty() {
-        points.push("The video gives a spoken overview of the topic.".to_string());
-    }
-    points
-}
-
 async fn explain_transcript_with_llm(
     title: &str,
     transcript: &str,
     config: &Llm,
-) -> laravel::Result<Option<YoutubeExplanation>> {
+) -> laravel::Result<YoutubeExplanation> {
     let key = config.api_key.as_deref().unwrap_or_default();
-    let trimmed = transcript.chars().take(12000).collect::<String>();
+    let mut request_body = json!({
+        "model": config.model,
+        "temperature": 0.3,
+        "max_completion_tokens": 1800,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are an engaging teacher and visual storyteller. Read the entire transcript before deciding what matters. Identify the premise (the question, problem, or idea that motivates the video) and its goal (what the video wants the viewer to understand or be able to do). Explain the whole arc in 2-4 clear paragraphs. Select 3-6 genuinely important takeaways, prioritizing the thesis, essential mechanisms, evidence or examples, important caveats, and conclusion. Explain why each takeaway matters; omit incidental details.\n\nDesign a variable sequence of 3-7 animation slides that tells this video's story. Choose the number, order, titles, and content from this transcript; do not use a fixed slide checklist or make one slide per key point. Each slide should advance the explanation. Choose a diagram kind that fits that slide's idea, and do not repeat a diagram kind unless the content calls for it. Supported kinds: overview (2-4 related labels and a center), cause_effect (2 labels and a relation), parts (a whole plus 2-3 parts), comparison (2 labels and a relation), sequence (2-4 ordered labels), equation (2 labels and a relation), highlight (one label). Keep diagram labels concise enough to fit in a visual.\n\nKeep animation copy short: slide titles must be 7 words or fewer, each slide body must be one short sentence of 16 words or fewer, and each diagram label must be 4 words or fewer. Use a brief phrase instead of a long sentence when that reads better. Put nuance and context in the written explanation, not on the slides.\n\nIdentify up to 6 places that are genuinely important to understanding this video's story. Do not pin places mentioned only in passing. Give each place its approximate latitude and longitude, and explain briefly why it matters. If geography is not important to the video, return an empty places array and say so in geographyNote. Do not invent place connections.\n\nUse only information from the transcript. Never invent a premise, goal, example, claim, or visual relationship. If the transcript does not establish something, say so plainly. Return only a JSON object with this shape: {\"premise\":\"...\",\"goal\":\"...\",\"explanation\":\"...\",\"keyPoints\":[{\"title\":\"...\",\"detail\":\"...\",\"significance\":\"why this matters to the video's main idea\"}],\"slides\":[{\"label\":\"story role\",\"title\":\"...\",\"body\":\"...\",\"diagram\":{\"kind\":\"overview|cause_effect|parts|comparison|sequence|equation|highlight\",\"labels\":[\"...\"],\"relation\":\"...\",\"center\":\"...\"}}],\"geographyNote\":\"...\",\"places\":[{\"name\":\"...\",\"latitude\":0,\"longitude\":0,\"significance\":\"...\"}]}"
+            },
+            {
+                "role": "user",
+                "content": format!("Video title: {title}\n\nRead the full transcript below, including its beginning and ending. Base the premise, goal, takeaways, and slide sequence on the complete video.\n\nFull transcript:\n{transcript}")
+            }
+        ],
+    });
+    if config.model == "meta/muse-ember-1.1:free" {
+        request_body["reasoning"] = json!({ "effort": "minimal" });
+    }
+
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(key)
         .accept_json()
-        .timeout(45.seconds())
-        .json(json!({
-            "model": config.model,
-            "temperature": 0.3,
-            "response_format": { "type": "json_object" },
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "Explain a YouTube transcript to a student. Use only facts in the transcript. Do not invent information. Use 3-5 short paragraphs, plain language, and no unexplained jargon."
-                },
-                {
-                    "role": "user",
-                    "content": format!("Video title: {title}\n\nTranscript:\n{trimmed}\n\nReturn JSON exactly as: {{\"explanation\":\"...\",\"keyPoints\":[\"...\"]}}")
-                }
-            ],
-        }))
+        .timeout(90.seconds())
+        .json(request_body)
         .await?;
 
     if response.client_error() || response.server_error() {
-        return Ok(None);
+        return Err(laravel::Error::msg(format!(
+            "the language model returned {}",
+            response.status()
+        )));
     }
 
     let completion: ChatCompletion = response.json()?;
@@ -565,31 +620,87 @@ async fn explain_transcript_with_llm(
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct VideoAnswer {
+        premise: String,
+        goal: String,
         explanation: String,
-        key_points: Vec<String>,
+        key_points: Vec<VideoKeyPoint>,
+        slides: Vec<LessonSlide>,
+        #[serde(default)]
+        geography_note: String,
+        #[serde(default)]
+        places: Vec<VideoPlace>,
     }
 
-    let answer = match serde_json::from_str::<VideoAnswer>(content) {
-        Ok(answer) => answer,
-        Err(_) => return Ok(None),
-    };
+    let mut answer = serde_json::from_str::<VideoAnswer>(content)
+        .map_err(|error| laravel::Error::msg(format!("invalid YouTube explanation: {error}")))?;
+    if answer.premise.trim().is_empty()
+        || answer.goal.trim().is_empty()
+        || answer.explanation.trim().is_empty()
+        || answer.key_points.is_empty()
+        || answer.slides.is_empty()
+        || answer
+            .slides
+            .iter()
+            .any(|slide| slide.label.trim().is_empty() || slide.title.trim().is_empty() || slide.body.trim().is_empty())
+    {
+        return Err(laravel::Error::msg("the AI returned an incomplete video lesson"));
+    }
+    answer.slides.truncate(7);
+    answer.key_points.truncate(6);
+    answer.places.retain(|place| {
+        (-90.0..=90.0).contains(&place.latitude)
+            && (-180.0..=180.0).contains(&place.longitude)
+            && !place.name.trim().is_empty()
+            && !place.significance.trim().is_empty()
+    });
+    answer.places.truncate(6);
+    for slide in &mut answer.slides {
+        slide.diagram.labels.truncate(4);
+        if slide.diagram.labels.is_empty() {
+            slide.diagram.labels.push(slide.title.clone());
+        }
+        if matches!(
+            slide.diagram.kind,
+            LessonDiagramKind::CauseEffect
+                | LessonDiagramKind::Comparison
+                | LessonDiagramKind::Sequence
+                | LessonDiagramKind::Equation
+        ) && slide.diagram.labels.len() < 2
+        {
+            slide.diagram.kind = LessonDiagramKind::Highlight;
+        }
+        if matches!(slide.diagram.kind, LessonDiagramKind::Parts) && slide.diagram.labels.len() < 3 {
+            slide.diagram.kind = LessonDiagramKind::Highlight;
+        }
+        if matches!(slide.diagram.kind, LessonDiagramKind::Overview) && slide.diagram.center.is_none() {
+            slide.diagram.center = Some(slide.title.clone());
+        }
+    }
 
-    Ok(Some(YoutubeExplanation {
+    Ok(YoutubeExplanation {
         title: title.to_string(),
+        premise: answer.premise,
+        goal: answer.goal,
         explanation: answer.explanation,
         key_points: answer.key_points,
+        slides: answer.slides,
+        geography_note: answer.geography_note,
+        places: answer.places,
         transcript: transcript.to_string(),
-    }))
+    })
 }
 
 #[derive(Deserialize)]
 struct ChatCompletion {
     choices: Vec<ChatChoice>,
+    model: Option<String>,
+    usage: Option<ChatUsage>,
 }
 
 #[derive(Deserialize)]
 struct ChatChoice {
     message: ChatMessage,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -597,7 +708,19 @@ struct ChatMessage {
     content: Option<String>,
 }
 
-const SYSTEM_PROMPT: &str = r#"You are Feynman, a patient study coach. A student explains a concept in their own words. You judge understanding, find the most important gaps or misconceptions, teach the fix simply, and write a short check quiz.
+#[derive(Deserialize)]
+struct ChatUsage {
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    completion_tokens_details: Option<CompletionTokenDetails>,
+}
+
+#[derive(Deserialize)]
+struct CompletionTokenDetails {
+    reasoning_tokens: Option<u32>,
+}
+
+const SYSTEM_PROMPT: &str = r#"You are Feynman, a patient, encouraging study coach. Meet the student where they are. Treat the rubric as a guide for learning, never as a judgment of the student. Recognize partial understanding and help them take the next small step.
 
 Assess the explanation using this fixed 100-point rubric:
 - core_idea (20): states what the concept is in plain language.
@@ -605,20 +728,22 @@ Assess the explanation using this fixed 100-point rubric:
 - why_it_happens (20): explains the cause, reason, or purpose.
 - example (20): gives a specific example that shows the idea in action.
 - precision (15): includes a useful condition, limit, or misconception.
-Award points only for evidence in the explanation. A criterion may earn partial points. Be fair when a criterion does not naturally apply to the topic.
+Judge substantive understanding, not response length, keyword presence, or whether the student repeats rubric wording. Accept accurate explanations in the student's own words and give partial credit for correct intuition, even when details are missing. Be generous with partial credit while staying accurate. Check factual claims against the topic, distinguish a helpful analogy from a literal claim, and preserve credit for correct parts when another part is mistaken.
+For each rubric criterion below full credit, give brief, specific feedback on what the student already understands and one manageable way to improve it. If a statement is mistaken, correct it gently by explaining the accurate idea; do not shame the student or use labels like "wrong" or "bad." Avoid vague advice such as "add more detail."
+Use clear, practical language suited to a beginner. Define necessary jargon, keep the explanation concise, and focus on the most helpful correction rather than listing every possible omission.
 
 Respond with a single JSON object, no prose, using exactly this shape:
 {
   "score": <integer 0-100>,
   "rubric": [
-    { "criterion": "core_idea", "earned": <0-20>, "feedback": "<specific evidence or what is missing>" },
-    { "criterion": "how_it_works", "earned": <0-25>, "feedback": "<specific evidence or what is missing>" },
-    { "criterion": "why_it_happens", "earned": <0-20>, "feedback": "<specific evidence or what is missing>" },
-    { "criterion": "example", "earned": <0-20>, "feedback": "<specific evidence or what is missing>" },
-    { "criterion": "precision", "earned": <0-15>, "feedback": "<specific evidence or what is missing>" }
+    { "criterion": "core_idea", "earned": <0-20>, "feedback": "<evidence plus a precise correction or next step when needed>" },
+    { "criterion": "how_it_works", "earned": <0-25>, "feedback": "<evidence plus a precise correction or next step when needed>" },
+    { "criterion": "why_it_happens", "earned": <0-20>, "feedback": "<evidence plus a precise correction or next step when needed>" },
+    { "criterion": "example", "earned": <0-20>, "feedback": "<evidence plus a precise correction or next step when needed>" },
+    { "criterion": "precision", "earned": <0-15>, "feedback": "<evidence plus a precise correction or next step when needed>" }
   ],
-  "summary": "<one encouraging sentence naming the single most important issue>",
-  "strengths": ["<2-4 specific things the student got right>"],
+  "summary": "<one encouraging sentence with the most useful next step>",
+  "strengths": ["<specific, evidenced things the student got right; use an empty array if none are evident>"],
   "gaps": [
     {
       "quote": "<exact, short quote from the student>",
@@ -641,9 +766,9 @@ Respond with a single JSON object, no prose, using exactly this shape:
 }
 
 Rules:
-- Be kind and specific. Quote the student's own words in every gap.
+- Be kind and specific. Quote the student's own words in every gap, then state the accurate correction explicitly and encouragingly.
 - The total score must equal the sum of rubric earned points.
-- Return 1-3 gaps ordered by importance. Each is a real misunderstanding, omission, or hand-wave.
+- Return 1-3 gaps only when useful, ordered by importance. Each is a real misunderstanding or important omission, not a minor wording preference.
 - If the explanation is correct, return few or no gaps and a high score.
 - Return exactly the requested number of quiz questions (from 1 to 10), with 4 options each.
 - When notes are provided, treat them as authoritative and never contradict them.

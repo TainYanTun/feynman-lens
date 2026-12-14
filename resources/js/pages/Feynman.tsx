@@ -1,7 +1,5 @@
 import { Head } from '@inertiajs/react';
-import { useEffect, useMemo, useState } from 'react';
-
-import { analyzeOffline } from '../feynman/demo';
+import { useEffect, useState } from 'react';
 import {
     FeedbackScreen,
     HomeScreen,
@@ -21,14 +19,8 @@ import {
     saveSession,
     saveTheme,
 } from '../feynman/storage';
-import type {
-    Analysis,
-    AnalyzeResponse,
-    CardRecord,
-    SessionRecord,
-    YoutubeExplanation,
-    YoutubeResponse,
-} from '../feynman/types';
+import type { Analysis, CardRecord, SessionRecord, YoutubeExplanation, YoutubeResponse } from '../feynman/types';
+import { EXPLANATION_RUBRIC } from '../feynman/types';
 import { Dot, MoonIcon, SunIcon, Wordmark, cx } from '../feynman/ui';
 
 type Step = 'home' | 'teach' | 'feedback' | 'quiz' | 'saved' | 'video';
@@ -41,8 +33,7 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
     const [notes, setNotes] = useState('');
     const [explanation, setExplanation] = useState('');
     const [analysis, setAnalysis] = useState<Analysis | null>(null);
-    const [source, setSource] = useState<'llm' | 'demo' | null>(null);
-    const [degraded, setDegraded] = useState(false);
+    const [submitError, setSubmitError] = useState('');
     const [loading, setLoading] = useState(false);
     const [quizCorrect, setQuizCorrect] = useState(0);
     const [quizTotal, setQuizTotal] = useState(0);
@@ -68,7 +59,7 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         saveTheme(theme);
     }, [theme]);
 
-    const modeLabel = useMemo(() => (llmConfigured ? 'ready' : 'practice mode'), [llmConfigured]);
+    const modeLabel = llmConfigured ? 'key configured' : 'key missing';
 
     function start(topicValue?: string) {
         if (topicValue !== undefined) {
@@ -77,10 +68,28 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
 
         setExplanation('');
         setAnalysis(null);
-        setSource(null);
-        setDegraded(false);
+        setSubmitError('');
         setStep('teach');
         setView('practice');
+    }
+
+    function openSession(session: SessionRecord) {
+        setView('practice');
+        setSubmitError('');
+        setAnalysis(null);
+        setExplanation('');
+
+        if (session.youtube) {
+            setTopic(session.youtube.title);
+            setNotes(session.youtube.transcript);
+            setYoutubeVideo(session.youtube);
+            setStep('video');
+            return;
+        }
+
+        setYoutubeVideo(null);
+        setNotes('');
+        start(session.topic);
     }
 
     function review(card: CardRecord) {
@@ -88,12 +97,13 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         setNotes('');
         setExplanation('');
         setAnalysis(null);
-        setSource(null);
+        setSubmitError('');
         setStep('teach');
         setView('practice');
     }
 
     function restart() {
+        setSubmitError('');
         setStep('teach');
     }
 
@@ -118,13 +128,25 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                     serverMessage = '';
                 }
                 setYoutubeError(
-                    serverMessage || 'The YouTube video could not be checked. The app server may need to be restarted.',
+                    serverMessage ||
+                        (response.status === 503
+                            ? 'The YouTube request timed out before the transcript and AI explanation were ready. Try again once.'
+                            : 'The YouTube video could not be checked. The app server may need to be restarted.'),
                 );
                 return;
             }
 
             const data = (await response.json()) as YoutubeResponse;
             if (data.explanation) {
+                setSessions(
+                    saveSession({
+                        id: newId(),
+                        topic: data.explanation.title,
+                        score: 0,
+                        createdAt: new Date().toISOString(),
+                        youtube: data.explanation,
+                    }),
+                );
                 setTopic(data.explanation.title);
                 setNotes(data.explanation.transcript);
                 setYoutubeVideo(data.explanation);
@@ -143,11 +165,13 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
 
     function teachBackAboutVideo() {
         setExplanation('');
+        setSubmitError('');
         setStep('teach');
     }
 
     async function submit() {
         setLoading(true);
+        setSubmitError('');
 
         try {
             const response = await fetch('/api/feynman/analyze', {
@@ -157,27 +181,47 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
             });
 
             if (!response.ok) {
-                throw new Error(`analyze failed: ${response.status}`);
+                const body = (await response.json().catch(() => null)) as {
+                    code?: string;
+                    provider_status?: string | null;
+                } | null;
+                const status = body?.provider_status ?? '';
+                const message =
+                    body?.code === 'llm_not_configured'
+                        ? 'AI assessment is not configured. Add LLM_API_KEY to .env and restart the server.'
+                        : /401|403/.test(status)
+                          ? `OpenRouter rejected the key (${status}). Check LLM_API_KEY in .env, then restart the server.`
+                          : /402/.test(status)
+                            ? `OpenRouter rejected the request (${status}). Check your account limits and the selected model.`
+                            : /429/.test(status)
+                              ? `OpenRouter is rate-limiting this free model (${status}). Wait before trying once more.`
+                              : /400/.test(status)
+                                ? `OpenRouter rejected the request format (${status}). Check that the selected model supports structured JSON output.`
+                                : status
+                                  ? `OpenRouter returned ${status}. Check the server log for details.`
+                                  : 'AI assessment failed before a result was returned. Check the server log, then retry once.';
+                setSubmitError(`${message} Your answer is still here and was not scored.`);
+                return;
             }
 
-            const data = (await response.json()) as AnalyzeResponse;
-
-            if (data.source === 'llm' && data.analysis) {
-                setAnalysis(data.analysis);
-                setSource('llm');
-                setDegraded(false);
-            } else {
-                setAnalysis(analyzeOffline(topic, notes, explanation, quizCount));
-                setSource('demo');
-                setDegraded(Boolean(data.degraded));
+            const data = (await response.json()) as { analysis?: Analysis; source?: string };
+            if (!data.analysis) {
+                setSubmitError(
+                    data.source === 'demo'
+                        ? 'The running server returned its old offline checker, not an AI assessment. Stop it and restart cargo run to load the AI-only endpoint. Your answer is still here.'
+                        : 'The server returned no assessment. Stop and restart cargo run, then retry. Your answer is still here.',
+                );
+                return;
             }
+
+            setAnalysis(data.analysis);
+            setStep('feedback');
         } catch {
-            setAnalysis(analyzeOffline(topic, notes, explanation, quizCount));
-            setSource('demo');
-            setDegraded(true);
+            setSubmitError(
+                'Could not reach the AI assessment service. Your answer has not been scored. Check the server and retry.',
+            );
         } finally {
             setLoading(false);
-            setStep('feedback');
         }
     }
 
@@ -189,15 +233,20 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         setQuizCorrect(correct);
         setQuizTotal(total);
 
-        const gap = analysis.gaps[0];
+        const nextCriterion = EXPLANATION_RUBRIC.map((criterion) => {
+            const result = analysis.rubric.find((item) => item.criterion === criterion.id);
+            return { ...criterion, earned: result?.earned ?? 0, feedback: result?.feedback ?? criterion.prompt };
+        })
+            .filter((criterion) => criterion.earned < criterion.points)
+            .sort((left, right) => right.points - right.earned - (left.points - left.earned))[0];
         const now = new Date().toISOString();
 
         setCards(
             saveCard({
                 id: newId(),
                 topic,
-                misconception: gap?.quote || analysis.summary,
-                correction: gap?.correction || analysis.simpleVersion,
+                misconception: nextCriterion?.label ?? 'All rubric criteria covered',
+                correction: nextCriterion?.feedback ?? 'Use the quick check to reinforce what you explained.',
                 score: analysis.score,
                 createdAt: now,
             }),
@@ -332,14 +381,14 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                     <li key={session.id}>
                                         <button
                                             type="button"
-                                            onClick={() => start(session.topic)}
+                                            onClick={() => openSession(session)}
                                             className="group flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left font-mono text-[11px] text-[var(--muted)] hover:bg-[var(--canvas)]/60 hover:text-[var(--ink)]"
                                         >
                                             <span className="text-[var(--subtle)] group-hover:text-[var(--blue)]">
                                                 ·
                                             </span>
                                             <span className="min-w-0 flex-1 truncate">{session.topic}</span>
-                                            <span className="text-[var(--subtle)]">{session.score}</span>
+                                            <span className="text-[var(--subtle)]">{session.youtube ? 'video' : session.score}</span>
                                         </button>
                                     </li>
                                 ))}
@@ -383,6 +432,7 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                     onReview={review}
                                     onRemove={remove}
                                     onStart={() => start()}
+                                    onOpenSession={openSession}
                                 />
                             </div>
                         ) : (
@@ -415,9 +465,13 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                         <TeachBackScreen
                                             topic={topic}
                                             explanation={explanation}
+                                            submitError={submitError}
                                             loading={loading}
                                             quizCount={quizCount}
-                                            onExplanation={setExplanation}
+                                            onExplanation={(value) => {
+                                                setExplanation(value);
+                                                setSubmitError('');
+                                            }}
                                             onQuizCount={setQuizCount}
                                             onSubmit={submit}
                                             onBack={() => setStep('home')}
@@ -431,8 +485,6 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                             topic={topic}
                                             explanation={explanation}
                                             analysis={analysis}
-                                            source={source}
-                                            degraded={degraded}
                                             onRetry={restart}
                                             onQuiz={() => setStep('quiz')}
                                         />
