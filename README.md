@@ -91,7 +91,7 @@ The test configuration disables the AI key so the test suite does not call OpenR
 
 ## Deployment
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for production settings, request limits, HTTPS, CORS, shared cache, and launch checks.
+For a free demo deployment, use the included Render Blueprint and a Neon PostgreSQL database. Render's free web service sleeps when idle, so the first visit after a quiet period can be slow; this is suitable for a hackathon demo, not an always-on production service. See [DEPLOYMENT.md](DEPLOYMENT.md) for setup steps and production settings.
 
 ## Project story
 

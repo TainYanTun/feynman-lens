@@ -1,0 +1,10 @@
+.git
+.agents
+.codex
+.env
+.env.*
+node_modules
+target
+public/build
+storage/logs/*
+**/.DS_Store
