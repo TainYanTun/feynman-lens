@@ -31,4 +31,4 @@ ENV SERVER_PORT=10000
 
 EXPOSE 10000
 
-CMD ["sh", "-c", "./my-rust-app migrate && exec ./my-rust-app"]
+CMD ["sh", "-c", "DATABASE_URL=\"${DATABASE_URL_UNPOOLED:-$DATABASE_URL}\" ./my-rust-app migrate --force && exec ./my-rust-app"]

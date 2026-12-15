@@ -9,11 +9,12 @@ The repository includes a free-demo setup for Render and Neon. It builds the fro
 3. When Render prompts for unsynced variables, set:
    - `APP_URL` to the service URL, such as `https://feynman-lens.onrender.com`.
    - `APP_KEY` to a unique key from `cargo run -- key:generate --show`.
-   - `DATABASE_URL` to the Neon connection string.
+   - `DATABASE_URL` to Neon's pooled connection string (hostname contains `-pooler`).
+   - `DATABASE_URL_UNPOOLED` to Neon's direct connection string for migrations.
    - `LLM_API_KEY` to the OpenRouter key.
 4. Wait for the first deploy and check `/up`.
 
-The container runs database migrations before starting the server, including after Render wakes it from sleep. Migrations are safe to rerun for this single-instance demo. It listens on `0.0.0.0:10000`, matching Render's default web-service port. The Render free service sleeps after 15 minutes without traffic and may take about a minute to wake. Render's free Postgres expires after 30 days, so this setup uses Neon instead. Neon currently includes 1 GB of storage and 100 compute-hours per month on its free plan. Those limits and Render's free-tier behavior can change.
+The container runs database migrations with the direct URL before starting the server, including after Render wakes it from sleep. The app itself uses the pooled URL. Migrations are safe to rerun for this single-instance demo. It listens on `0.0.0.0:10000`, matching Render's default web-service port. The Render free service sleeps after 15 minutes without traffic and may take about a minute to wake. Render's free Postgres expires after 30 days, so this setup uses Neon instead. Neon currently includes 1 GB of storage and 100 compute-hours per month on its free plan. Those limits and Render's free-tier behavior can change.
 
 The app does not currently trust forwarded proxy headers. This avoids letting a caller spoof their IP to bypass per-IP throttles. The trade-off is that requests can share the platform proxy's apparent IP for per-IP limits. If you deploy elsewhere, configure exact trusted proxy networks only after checking that platform's proxy chain; do not use a wildcard trust setting.
 
