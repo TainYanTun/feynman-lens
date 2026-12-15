@@ -36,13 +36,41 @@ export const EXPLANATION_RUBRIC = [
     },
 ] as const;
 
-export interface QuizQuestion {
-    type: 'mcq';
+interface QuizQuestionBase {
     question: string;
-    options: string[];
-    answer: number;
     explanation: string;
 }
+
+export interface MultipleChoiceQuestion extends QuizQuestionBase {
+    type: 'mcq';
+    options: string[];
+    answer: number;
+}
+
+export interface ScenarioQuestion extends QuizQuestionBase {
+    type: 'scenario_mcq';
+    scenario: string;
+    options: string[];
+    answer: number;
+}
+
+export interface OrderQuestion extends QuizQuestionBase {
+    type: 'order';
+    items: string[];
+    correctOrder: number[];
+}
+
+export interface MatchPair {
+    left: string;
+    right: string;
+}
+
+export interface MatchQuestion extends QuizQuestionBase {
+    type: 'match';
+    pairs: MatchPair[];
+}
+
+export type QuizQuestion = MultipleChoiceQuestion | ScenarioQuestion | OrderQuestion | MatchQuestion;
 
 export interface Analysis {
     score: number;
@@ -70,9 +98,20 @@ export interface SessionRecord {
     score: number;
     createdAt: string;
     youtube?: YoutubeExplanation;
+    explanation?: string;
+    analysis?: Analysis;
+    quizCorrect?: number;
+    quizTotal?: number;
 }
 
-export type LessonDiagramKind = 'overview' | 'cause_effect' | 'parts' | 'comparison' | 'sequence' | 'equation' | 'highlight';
+export type LessonDiagramKind =
+    | 'overview'
+    | 'cause_effect'
+    | 'parts'
+    | 'comparison'
+    | 'sequence'
+    | 'equation'
+    | 'highlight';
 
 export interface LessonDiagram {
     kind: LessonDiagramKind;
@@ -110,6 +149,7 @@ export interface YoutubeExplanation {
     slides: LessonSlide[];
     geographyNote: string;
     places: VideoPlace[];
+    quiz: QuizQuestion[];
     transcript: string;
 }
 

@@ -18,11 +18,25 @@ type GeoPoint = readonly [latitude: number, longitude: number];
 type RobinsonRow = readonly [latitude: number, xScale: number, yScale: number];
 
 const ROBINSON: RobinsonRow[] = [
-    [0, 1, 0], [5, 0.9986, 0.062], [10, 0.9954, 0.124], [15, 0.99, 0.186], [20, 0.9822, 0.248],
-    [25, 0.973, 0.31], [30, 0.96, 0.372], [35, 0.9427, 0.434], [40, 0.9216, 0.4958],
-    [45, 0.8962, 0.5571], [50, 0.8679, 0.6176], [55, 0.835, 0.6769], [60, 0.7986, 0.7346],
-    [65, 0.7597, 0.7903], [70, 0.7186, 0.8435], [75, 0.6732, 0.8936], [80, 0.6213, 0.9394],
-    [85, 0.5722, 0.9761], [90, 0.5322, 1],
+    [0, 1, 0],
+    [5, 0.9986, 0.062],
+    [10, 0.9954, 0.124],
+    [15, 0.99, 0.186],
+    [20, 0.9822, 0.248],
+    [25, 0.973, 0.31],
+    [30, 0.96, 0.372],
+    [35, 0.9427, 0.434],
+    [40, 0.9216, 0.4958],
+    [45, 0.8962, 0.5571],
+    [50, 0.8679, 0.6176],
+    [55, 0.835, 0.6769],
+    [60, 0.7986, 0.7346],
+    [65, 0.7597, 0.7903],
+    [70, 0.7186, 0.8435],
+    [75, 0.6732, 0.8936],
+    [80, 0.6213, 0.9394],
+    [85, 0.5722, 0.9761],
+    [90, 0.5322, 1],
 ];
 
 function inverseRobinson(x: number, y: number): GeoPoint {
@@ -105,19 +119,27 @@ function VideoGlobe({ places, note }: { places: VideoPlace[]; note: string }) {
         <aside className="flex h-[400px] shrink-0 flex-col overflow-hidden border-b border-[var(--line)] bg-[var(--panel)] lg:h-auto lg:w-[420px] lg:border-b-0 lg:border-l xl:w-[460px]">
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--line)] px-4 py-3">
                 <div>
-                    <p className="font-mono text-[10px] tracking-[0.16em] text-[var(--subtle)] uppercase">video geography</p>
+                    <p className="font-mono text-[10px] tracking-[0.16em] text-[var(--subtle)] uppercase">
+                        video geography
+                    </p>
                     <p className="mt-1 text-sm font-medium text-[var(--ink-strong)]">
                         {places.length ? `${places.length} places in the story` : 'Geography in context'}
                     </p>
                 </div>
-                <span className="font-mono text-[10px] text-[var(--subtle)]">{places.length ? 'AI identified' : 'no locations'}</span>
+                <span className="font-mono text-[10px] text-[var(--subtle)]">
+                    {places.length ? 'AI identified' : 'no locations'}
+                </span>
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-3 py-1 lg:justify-start lg:py-4">
                 <svg
                     viewBox="0 0 320 320"
                     role="img"
-                    aria-label={places.length ? `Interactive globe showing ${places.length} places from the video` : 'Interactive globe with no places highlighted'}
+                    aria-label={
+                        places.length
+                            ? `Interactive globe showing ${places.length} places from the video`
+                            : 'Interactive globe with no places highlighted'
+                    }
                     onPointerDown={(event) => {
                         dragPoint.current = { x: event.clientX, y: event.clientY };
                         event.currentTarget.setPointerCapture(event.pointerId);
@@ -132,8 +154,12 @@ function VideoGlobe({ places, note }: { places: VideoPlace[]; note: string }) {
                             latitude: Math.max(-78, Math.min(78, value.latitude + deltaY * 0.45)),
                         }));
                     }}
-                    onPointerUp={() => { dragPoint.current = null; }}
-                    onPointerCancel={() => { dragPoint.current = null; }}
+                    onPointerUp={() => {
+                        dragPoint.current = null;
+                    }}
+                    onPointerCancel={() => {
+                        dragPoint.current = null;
+                    }}
                     className="h-[230px] w-auto max-w-full shrink-0 touch-none cursor-grab active:cursor-grabbing lg:h-[380px]"
                 >
                     <defs>
@@ -141,29 +167,80 @@ function VideoGlobe({ places, note }: { places: VideoPlace[]; note: string }) {
                             <stop offset="0%" stopColor="#17364a" />
                             <stop offset="100%" stopColor="#07111d" />
                         </radialGradient>
-                        <clipPath id="video-globe-clip"><circle cx="160" cy="160" r="128" /></clipPath>
+                        <clipPath id="video-globe-clip">
+                            <circle cx="160" cy="160" r="128" />
+                        </clipPath>
                     </defs>
                     <circle cx="160" cy="160" r="131" fill="none" stroke="#38bdf8" strokeOpacity=".25" />
-                    <circle cx="160" cy="160" r="128" fill="url(#video-globe-fill)" stroke="#67e8f9" strokeOpacity=".38" />
+                    <circle
+                        cx="160"
+                        cy="160"
+                        r="128"
+                        fill="url(#video-globe-fill)"
+                        stroke="#67e8f9"
+                        strokeOpacity=".38"
+                    />
                     <g clipPath="url(#video-globe-clip)">
                         {COUNTRY_RINGS.map(({ key, points }) => {
                             const projected = projectGeoLine(points, rotation);
                             if (!projected) return null;
                             const isVisible = points.every((point) => projectGeoPoint(point, rotation).depth > 0);
-                            return <path key={key} d={isVisible ? `${projected}Z` : projected} fill={isVisible ? '#174b3d' : 'none'} fillOpacity=".88" stroke="#8dbda7" strokeOpacity=".45" strokeWidth=".65" />;
+                            return (
+                                <path
+                                    key={key}
+                                    d={isVisible ? `${projected}Z` : projected}
+                                    fill={isVisible ? '#174b3d' : 'none'}
+                                    fillOpacity=".88"
+                                    stroke="#8dbda7"
+                                    strokeOpacity=".45"
+                                    strokeWidth=".65"
+                                />
+                            );
                         })}
                         {GRATICULE_LINES.map((line, index) => (
-                            <path key={`grid-${index}`} d={projectGeoLine(line, rotation)} fill="none" stroke="#48b8c8" strokeOpacity=".18" strokeWidth=".65" />
+                            <path
+                                key={`grid-${index}`}
+                                d={projectGeoLine(line, rotation)}
+                                fill="none"
+                                stroke="#48b8c8"
+                                strokeOpacity=".18"
+                                strokeWidth=".65"
+                            />
                         ))}
                         {places.map((place, index) => {
                             const point = projectGeoPoint([place.latitude, place.longitude], rotation);
                             const active = selected?.name === place.name;
                             if (point.depth <= 0) return null;
                             return (
-                                <g key={`${place.name}-${index}`} role="button" tabIndex={0} aria-label={`${place.name}: ${place.significance}`} onClick={() => setSelectedName(place.name)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSelectedName(place.name); }} className="cursor-pointer">
-                                    <circle cx={point.x} cy={point.y} r={active ? 12 : 9} fill="#22d3ee" fillOpacity=".2" />
-                                    <circle cx={point.x} cy={point.y} r={active ? 4.5 : 3.5} fill={active ? '#fef08a' : '#67e8f9'} stroke="#082f49" strokeWidth="1.5" />
-                                    <title>{place.name}: {place.significance}</title>
+                                <g
+                                    key={`${place.name}-${index}`}
+                                    role="button"
+                                    tabIndex={0}
+                                    aria-label={`${place.name}: ${place.significance}`}
+                                    onClick={() => setSelectedName(place.name)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' || event.key === ' ') setSelectedName(place.name);
+                                    }}
+                                    className="cursor-pointer"
+                                >
+                                    <circle
+                                        cx={point.x}
+                                        cy={point.y}
+                                        r={active ? 12 : 9}
+                                        fill="#22d3ee"
+                                        fillOpacity=".2"
+                                    />
+                                    <circle
+                                        cx={point.x}
+                                        cy={point.y}
+                                        r={active ? 4.5 : 3.5}
+                                        fill={active ? '#fef08a' : '#67e8f9'}
+                                        stroke="#082f49"
+                                        strokeWidth="1.5"
+                                    />
+                                    <title>
+                                        {place.name}: {place.significance}
+                                    </title>
                                 </g>
                             );
                         })}
@@ -178,7 +255,8 @@ function VideoGlobe({ places, note }: { places: VideoPlace[]; note: string }) {
                     </div>
                 ) : (
                     <p className="w-full max-w-sm border-t border-[var(--line)] px-2 py-3 text-xs leading-5 text-[var(--muted)] lg:mt-2">
-                        {note || 'This video does not rely on a specific place. The globe stays available for videos where geography helps explain the story.'}
+                        {note ||
+                            'This video does not rely on a specific place. The globe stays available for videos where geography helps explain the story.'}
                     </p>
                 )}
 
@@ -186,9 +264,20 @@ function VideoGlobe({ places, note }: { places: VideoPlace[]; note: string }) {
                     <ul className="max-h-56 w-full max-w-sm space-y-1 overflow-y-auto px-2 pb-2 lg:max-h-80">
                         {places.map((place, index) => (
                             <li key={`${place.name}-list-${index}`}>
-                                <button type="button" onClick={() => setSelectedName(place.name)} className={cx('w-full rounded px-2 py-2 text-left transition', selected?.name === place.name ? 'bg-cyan-400/10' : 'hover:bg-[var(--editor)]')}>
-                                    <span className="font-mono text-[10px] text-cyan-500">{String(index + 1).padStart(2, '0')} / {place.name}</span>
-                                    <span className="mt-0.5 block text-xs leading-5 text-[var(--muted)]">{place.significance}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedName(place.name)}
+                                    className={cx(
+                                        'w-full rounded px-2 py-2 text-left transition',
+                                        selected?.name === place.name ? 'bg-cyan-400/10' : 'hover:bg-[var(--editor)]',
+                                    )}
+                                >
+                                    <span className="font-mono text-[10px] text-cyan-500">
+                                        {String(index + 1).padStart(2, '0')} / {place.name}
+                                    </span>
+                                    <span className="mt-0.5 block text-xs leading-5 text-[var(--muted)]">
+                                        {place.significance}
+                                    </span>
                                 </button>
                             </li>
                         ))}
@@ -474,7 +563,8 @@ export function HomeScreen({
             </div>
 
             <div className="border-t border-[var(--line)] px-5 py-2 font-mono text-[10px] text-[var(--subtle)] sm:px-8">
-                <span className="text-[var(--muted)]">tip</span> Press ⌘↵ to check · your answers stay on this device
+                Your answer, notes, or video transcript are sent to the configured AI provider. Saved sessions stay in
+                this browser.
             </div>
         </div>
     );
@@ -975,49 +1065,55 @@ export function FeedbackScreen({
                     )}
                 </div>
 
-                <aside className="border-t border-[var(--line)] bg-[var(--panel)] lg:w-72 lg:shrink-0 lg:border-t-0 lg:border-l">
-                    <div className="flex h-9 items-center justify-between border-b border-[var(--line)] px-3 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                <aside className="flex min-h-0 max-h-[45vh] shrink-0 flex-col overflow-hidden border-t border-[var(--line)] bg-[var(--panel)] lg:max-h-none lg:w-72 lg:border-t-0 lg:border-l">
+                    <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--line)] px-3 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
                         next learning steps <span>{missedCriteria.length}</span>
                     </div>
-                    {missedCriteria.length ? (
-                        <ul className="divide-y divide-[var(--line)] lg:max-h-[52vh] lg:overflow-y-auto">
-                            {missedCriteria.map((criterion) => (
-                                <li key={criterion.id} className="px-3 py-2.5 font-mono text-[11px] leading-relaxed">
-                                    <div className="flex items-baseline justify-between gap-2">
-                                        <p className="text-[var(--ink)]">{criterion.label}</p>
-                                        <span className="shrink-0 text-[var(--red)]">
-                                            {criterion.points - criterion.earned} pts available
-                                        </span>
-                                    </div>
-                                    <p className="mt-1 text-[var(--subtle)]">{criterion.feedback}</p>
-                                </li>
-                            ))}
-                        </ul>
-                    ) : (
-                        <p className="px-3 py-3 font-mono text-[11px] leading-relaxed text-[var(--muted)]">
-                            All five rubric requirements are covered. Try the quick check to test your understanding.
-                        </p>
-                    )}
-                    {analysis.gaps.length > 0 && (
-                        <section className="border-t border-[var(--line)]">
-                            <h2 className="px-3 py-2 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
-                                corrections
-                            </h2>
+                    <div className="min-h-0 flex-1 overflow-y-auto">
+                        {missedCriteria.length ? (
                             <ul className="divide-y divide-[var(--line)]">
-                                {analysis.gaps.map((gap, index) => (
+                                {missedCriteria.map((criterion) => (
                                     <li
-                                        key={`${gap.type}-${index}`}
+                                        key={criterion.id}
                                         className="px-3 py-2.5 font-mono text-[11px] leading-relaxed"
                                     >
-                                        {gap.quote && <p className="text-[var(--red)]">“{gap.quote}”</p>}
-                                        <p className={gap.quote ? 'mt-1 text-[var(--ink)]' : 'text-[var(--ink)]'}>
-                                            {gap.correction}
-                                        </p>
+                                        <div className="flex items-baseline justify-between gap-2">
+                                            <p className="text-[var(--ink)]">{criterion.label}</p>
+                                            <span className="shrink-0 text-[var(--red)]">
+                                                {criterion.points - criterion.earned} pts available
+                                            </span>
+                                        </div>
+                                        <p className="mt-1 text-[var(--subtle)]">{criterion.feedback}</p>
                                     </li>
                                 ))}
                             </ul>
-                        </section>
-                    )}
+                        ) : (
+                            <p className="px-3 py-3 font-mono text-[11px] leading-relaxed text-[var(--muted)]">
+                                All five rubric requirements are covered. Try the quick check to test your
+                                understanding.
+                            </p>
+                        )}
+                        {analysis.gaps.length > 0 && (
+                            <section className="border-t border-[var(--line)]">
+                                <h2 className="px-3 py-2 font-mono text-[10px] tracking-wider text-[var(--subtle)] uppercase">
+                                    corrections
+                                </h2>
+                                <ul className="divide-y divide-[var(--line)]">
+                                    {analysis.gaps.map((gap, index) => (
+                                        <li
+                                            key={`${gap.type}-${index}`}
+                                            className="px-3 py-2.5 font-mono text-[11px] leading-relaxed"
+                                        >
+                                            {gap.quote && <p className="text-[var(--red)]">“{gap.quote}”</p>}
+                                            <p className={gap.quote ? 'mt-1 text-[var(--ink)]' : 'text-[var(--ink)]'}>
+                                                {gap.correction}
+                                            </p>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
+                    </div>
                 </aside>
             </div>
 
@@ -1030,8 +1126,8 @@ export function FeedbackScreen({
                     <Button variant="ghost" size="sm" onClick={onRetry}>
                         rewrite
                     </Button>
-                    <Button size="sm" onClick={onQuiz} data-action="run-checks">
-                        answer questions <PlayIcon />
+                    <Button size="sm" onClick={onQuiz} disabled={analysis.quiz.length === 0} data-action="run-checks">
+                        {analysis.quiz.length ? 'answer questions' : 'quiz unavailable'} <PlayIcon />
                     </Button>
                 </div>
             </div>
@@ -1053,18 +1149,50 @@ export function QuickCheckScreen({
     const [index, setIndex] = useState(0);
     const [selected, setSelected] = useState<number | null>(null);
     const [answers, setAnswers] = useState<boolean[]>([]);
+    const [revealed, setRevealed] = useState(false);
+    const [dragged, setDragged] = useState<number | null>(null);
+    const [orderedItems, setOrderedItems] = useState<number[]>(() =>
+        questions[0]?.type === 'order' ? questions[0].items.map((_, itemIndex) => itemIndex) : [],
+    );
+    const [matches, setMatches] = useState<Array<number | null>>(() =>
+        questions[0]?.type === 'match' ? questions[0].pairs.map(() => null) : [],
+    );
 
     const question = questions[index];
-    const isCorrect = selected !== null && selected === question.answer;
+    const isCorrect = question
+        ? question.type === 'mcq' || question.type === 'scenario_mcq'
+            ? selected === question.answer
+            : question.type === 'order'
+              ? orderedItems.length === question.correctOrder.length &&
+                orderedItems.every((item, position) => item === question.correctOrder[position])
+              : matches.length === question.pairs.length && matches.every((match, position) => match === position)
+        : false;
     const last = index === questions.length - 1;
 
     const choose = (option: number) => {
-        if (selected !== null) {
+        if (revealed || (question.type !== 'mcq' && question.type !== 'scenario_mcq')) {
             return;
         }
 
         setSelected(option);
+        setRevealed(true);
         setAnswers((previous) => [...previous, option === question.answer]);
+    };
+
+    const checkAnswer = () => {
+        if (!question || revealed) return;
+        setRevealed(true);
+        setAnswers((previous) => [...previous, isCorrect]);
+    };
+
+    const moveItem = (from: number, to: number) => {
+        setOrderedItems((previous) => {
+            if (to < 0 || to >= previous.length) return previous;
+            const next = [...previous];
+            const [item] = next.splice(from, 1);
+            next.splice(to, 0, item);
+            return next;
+        });
     };
 
     const next = () => {
@@ -1073,9 +1201,38 @@ export function QuickCheckScreen({
             return;
         }
 
-        setIndex((value) => value + 1);
+        const nextIndex = index + 1;
+        const nextQuestion = questions[nextIndex];
+        setIndex(nextIndex);
         setSelected(null);
+        setRevealed(false);
+        setDragged(null);
+        setOrderedItems(nextQuestion.type === 'order' ? nextQuestion.items.map((_, itemIndex) => itemIndex) : []);
+        setMatches(nextQuestion.type === 'match' ? nextQuestion.pairs.map(() => null) : []);
     };
+
+    if (!question) {
+        return (
+            <div className="animate-rise flex h-full flex-col">
+                <PaneHeader file="quick check" path="questions" />
+                <div className="flex flex-1 items-center justify-center px-6 text-center font-mono text-sm text-[var(--muted)]">
+                    The AI assessment did not return a usable quiz. Your feedback and answer are saved.
+                </div>
+                <div className={STATUS_BAR}>
+                    <button type="button" onClick={onBack} className="hover:text-[var(--ink)]">
+                        ← back to feedback
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    const canCheck =
+        question.type === 'order' || (question.type === 'match' && matches.every((match) => match !== null));
+    const optionOrder =
+        question.type === 'match'
+            ? question.pairs.map((_, optionIndex) => (optionIndex + 1) % question.pairs.length)
+            : [];
 
     return (
         <div className="animate-rise flex h-full flex-col">
@@ -1113,46 +1270,161 @@ export function QuickCheckScreen({
                         {question.question}
                     </h1>
 
-                    <div className="mt-5 overflow-hidden rounded-[6px] border border-[var(--line)]">
-                        {question.options.map((option, position) => {
-                            const chosen = selected === position;
-                            const correct = selected !== null && position === question.answer;
-                            const wrong = chosen && !correct;
+                    {question.type === 'scenario_mcq' && (
+                        <div className="mt-4 rounded-md border-l-2 border-[var(--blue)] bg-[var(--blue-wash)] px-4 py-3 text-sm leading-6 text-[var(--ink)]">
+                            {question.scenario}
+                        </div>
+                    )}
 
-                            return (
-                                <button
-                                    key={position}
-                                    type="button"
-                                    onClick={() => choose(position)}
-                                    disabled={selected !== null}
-                                    data-option={position}
-                                    className={cx(
-                                        'flex w-full items-start gap-3 border-b border-[var(--line)] px-3 py-2.5 text-left font-mono text-[12.5px] leading-relaxed transition last:border-b-0',
-                                        selected === null && 'hover:bg-[var(--panel)]',
-                                        correct && 'bg-[var(--green-wash)] text-[var(--green)]',
-                                        wrong && 'bg-[var(--red-wash)] text-[var(--red)]',
-                                        chosen && !correct && !wrong && 'bg-[var(--blue-wash)]',
-                                    )}
-                                >
-                                    <span
+                    {(question.type === 'mcq' || question.type === 'scenario_mcq') && (
+                        <div className="mt-5 overflow-hidden rounded-[6px] border border-[var(--line)]">
+                            {question.options.map((option, position) => {
+                                const chosen = selected === position;
+                                const correct = revealed && position === question.answer;
+                                const wrong = chosen && revealed && !correct;
+                                return (
+                                    <button
+                                        key={position}
+                                        type="button"
+                                        onClick={() => choose(position)}
+                                        disabled={revealed}
+                                        data-option={position}
                                         className={cx(
-                                            'mt-[1px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[3px] border font-mono text-[10px]',
-                                            correct
-                                                ? 'border-[var(--green)]'
-                                                : wrong
-                                                  ? 'border-[var(--red)]'
-                                                  : 'border-[var(--line-strong)] text-[var(--muted)]',
+                                            'flex w-full items-start gap-3 border-b border-[var(--line)] px-3 py-2.5 text-left font-mono text-[12.5px] leading-relaxed transition last:border-b-0',
+                                            !revealed && 'hover:bg-[var(--panel)]',
+                                            correct && 'bg-[var(--green-wash)] text-[var(--green)]',
+                                            wrong && 'bg-[var(--red-wash)] text-[var(--red)]',
                                         )}
                                     >
-                                        {correct ? '✓' : wrong ? '✕' : String.fromCharCode(97 + position)}
-                                    </span>
-                                    <span className="text-inherit">{option}</span>
-                                </button>
-                            );
-                        })}
-                    </div>
+                                        <span
+                                            className={cx(
+                                                'mt-[1px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[3px] border font-mono text-[10px]',
+                                                correct
+                                                    ? 'border-[var(--green)]'
+                                                    : wrong
+                                                      ? 'border-[var(--red)]'
+                                                      : 'border-[var(--line-strong)] text-[var(--muted)]',
+                                            )}
+                                        >
+                                            {correct ? '✓' : wrong ? '✕' : String.fromCharCode(97 + position)}
+                                        </span>
+                                        <span className="text-inherit">{option}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
 
-                    {selected !== null && (
+                    {question.type === 'order' && (
+                        <ol className="mt-5 space-y-2" aria-label="Arrange these steps in order">
+                            {orderedItems.map((itemIndex, position) => {
+                                const inPlace = question.correctOrder[position] === itemIndex;
+                                return (
+                                    <li
+                                        key={itemIndex}
+                                        draggable={!revealed}
+                                        onDragStart={() => setDragged(position)}
+                                        onDragOver={(event) => event.preventDefault()}
+                                        onDrop={(event) => {
+                                            event.preventDefault();
+                                            if (dragged !== null) moveItem(dragged, position);
+                                            setDragged(null);
+                                        }}
+                                        onDragEnd={() => setDragged(null)}
+                                        className={cx(
+                                            'flex items-center gap-2 rounded-md border px-3 py-2.5 font-mono text-sm',
+                                            revealed
+                                                ? inPlace
+                                                    ? 'border-[var(--green)] bg-[var(--green-wash)]'
+                                                    : 'border-[var(--red)] bg-[var(--red-wash)]'
+                                                : 'cursor-grab border-[var(--line)] bg-[var(--panel)]',
+                                        )}
+                                    >
+                                        <span className="w-6 text-[var(--subtle)]">{position + 1}.</span>
+                                        <span className="min-w-0 flex-1">{question.items[itemIndex]}</span>
+                                        {!revealed && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Move ${question.items[itemIndex]} up`}
+                                                    disabled={position === 0}
+                                                    onClick={() => moveItem(position, position - 1)}
+                                                    className="px-1 text-[var(--muted)] disabled:opacity-30"
+                                                >
+                                                    ↑
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Move ${question.items[itemIndex]} down`}
+                                                    disabled={position === orderedItems.length - 1}
+                                                    onClick={() => moveItem(position, position + 1)}
+                                                    className="px-1 text-[var(--muted)] disabled:opacity-30"
+                                                >
+                                                    ↓
+                                                </button>
+                                                <span aria-hidden className="text-[var(--subtle)]">
+                                                    ⠿
+                                                </span>
+                                            </>
+                                        )}
+                                    </li>
+                                );
+                            })}
+                        </ol>
+                    )}
+
+                    {question.type === 'match' && (
+                        <div className="mt-5 space-y-3">
+                            {question.pairs.map((pair, pairIndex) => (
+                                <label
+                                    key={pairIndex}
+                                    className="grid items-center gap-2 rounded-md border border-[var(--line)] bg-[var(--panel)] p-3 sm:grid-cols-[1fr_auto_1fr]"
+                                >
+                                    <span className="text-sm leading-5 text-[var(--ink-strong)]">{pair.left}</span>
+                                    <span aria-hidden className="hidden text-[var(--subtle)] sm:inline">
+                                        ↔
+                                    </span>
+                                    <select
+                                        value={matches[pairIndex] ?? ''}
+                                        disabled={revealed}
+                                        onChange={(event) => {
+                                            const value = event.target.value === '' ? null : Number(event.target.value);
+                                            setMatches((previous) =>
+                                                previous.map((match, index) => (index === pairIndex ? value : match)),
+                                            );
+                                        }}
+                                        className="min-w-0 rounded border border-[var(--line-strong)] bg-[var(--canvas)] px-2 py-2 text-sm text-[var(--ink)]"
+                                    >
+                                        <option value="">Choose a match</option>
+                                        {optionOrder.map((optionIndex) => (
+                                            <option
+                                                key={optionIndex}
+                                                value={optionIndex}
+                                                disabled={matches.some(
+                                                    (match, row) => match === optionIndex && row !== pairIndex,
+                                                )}
+                                            >
+                                                {question.pairs[optionIndex].right}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {revealed && (
+                                        <span
+                                            className={
+                                                matches[pairIndex] === pairIndex
+                                                    ? 'text-xs text-[var(--green)]'
+                                                    : 'text-xs text-[var(--red)]'
+                                            }
+                                        >
+                                            {matches[pairIndex] === pairIndex ? 'matched' : `Correct: ${pair.right}`}
+                                        </span>
+                                    )}
+                                </label>
+                            ))}
+                        </div>
+                    )}
+
+                    {revealed && (
                         <div
                             className={cx(
                                 'mt-4 border-l-2 py-2 pl-3 font-mono text-[12px] leading-relaxed',
@@ -1174,8 +1446,13 @@ export function QuickCheckScreen({
                 <button type="button" onClick={onBack} className="hover:text-[var(--ink)]">
                     ← back to feedback
                 </button>
-                <Button size="sm" onClick={next} disabled={selected === null} data-action="quiz-next">
-                    {last ? 'finish' : 'next'} <ArrowIcon />
+                <Button
+                    size="sm"
+                    onClick={revealed ? next : checkAnswer}
+                    disabled={!revealed && !canCheck}
+                    data-action={revealed ? 'quiz-next' : 'quiz-check'}
+                >
+                    {revealed ? (last ? 'finish' : 'next') : 'check answer'} <ArrowIcon />
                 </Button>
             </div>
         </div>
@@ -1186,10 +1463,18 @@ export function VideoExplanationScreen({
     video,
     onBack,
     onTeachBack,
+    onQuiz,
+    quizResult,
+    quizLoading,
+    quizError,
 }: {
     video: YoutubeExplanation;
     onBack: () => void;
     onTeachBack: () => void;
+    onQuiz: () => void;
+    quizResult: { correct: number; total: number } | null;
+    quizLoading: boolean;
+    quizError: string;
 }) {
     const [showVisualLesson, setShowVisualLesson] = useState(true);
 
@@ -1227,7 +1512,9 @@ export function VideoExplanationScreen({
                                         <p className="font-mono text-[11px] tracking-[0.16em] text-cyan-200 uppercase">
                                             the premise
                                         </p>
-                                        <p className="mt-2 text-base leading-7 text-white/90 sm:text-lg">{video.premise}</p>
+                                        <p className="mt-2 text-base leading-7 text-white/90 sm:text-lg">
+                                            {video.premise}
+                                        </p>
                                     </div>
                                     <p className="mt-5 max-w-2xl text-sm leading-6 text-white/65">
                                         <span className="mr-2 font-mono text-cyan-200 uppercase">the goal</span>
@@ -1246,7 +1533,10 @@ export function VideoExplanationScreen({
                                     </div>
                                     <ol className="mt-4 space-y-0">
                                         {video.slides.slice(0, 4).map((slide, index) => (
-                                            <li key={`${slide.title}-${index}`} className="relative flex gap-3 pb-4 last:pb-0">
+                                            <li
+                                                key={`${slide.title}-${index}`}
+                                                className="relative flex gap-3 pb-4 last:pb-0"
+                                            >
                                                 {index < Math.min(video.slides.length, 4) - 1 && (
                                                     <span
                                                         aria-hidden
@@ -1362,7 +1652,9 @@ export function VideoExplanationScreen({
                                                 <h3 className="text-base leading-6 font-semibold text-[var(--ink-strong)]">
                                                     {point.title}
                                                 </h3>
-                                                <p className="mt-1.5 text-sm leading-6 text-[var(--ink)]">{point.detail}</p>
+                                                <p className="mt-1.5 text-sm leading-6 text-[var(--ink)]">
+                                                    {point.detail}
+                                                </p>
                                                 <p className="mt-3 border-l border-[var(--blue)]/50 pl-3 text-xs leading-5 text-[var(--muted)]">
                                                     {point.significance}
                                                 </p>
@@ -1383,12 +1675,25 @@ export function VideoExplanationScreen({
                                 </p>
                             </div>
                             <div className="flex flex-wrap gap-2">
-                                <Button onClick={onTeachBack}>
+                                <Button onClick={onQuiz} disabled={quizLoading}>
+                                    {quizLoading
+                                        ? 'making quiz…'
+                                        : quizResult
+                                          ? `do the quiz again · ${quizResult.correct}/${quizResult.total}`
+                                          : 'do a quiz'}{' '}
+                                    <ArrowIcon />
+                                </Button>
+                                <Button variant="outline" onClick={onTeachBack}>
                                     try the Feynman exercise <ArrowIcon />
                                 </Button>
                                 <Button variant="outline" onClick={onBack}>
                                     choose another video
                                 </Button>
+                                {quizError && (
+                                    <p role="alert" className="w-full text-xs text-[var(--red)]">
+                                        {quizError}
+                                    </p>
+                                )}
                             </div>
                         </footer>
                     </article>
@@ -1591,7 +1896,9 @@ export function ReviewScreen({
                                 </span>
                                 <span>
                                     average score{' '}
-                                    <span className="text-[var(--ink-strong)]">{scoredSessions.length ? average : '—'}</span>
+                                    <span className="text-[var(--ink-strong)]">
+                                        {scoredSessions.length ? average : '—'}
+                                    </span>
                                 </span>
                             </div>
                             {sessions.length === 0 ? (
@@ -1611,7 +1918,11 @@ export function ReviewScreen({
                                                             day: '2-digit',
                                                         })}
                                                     </span>
-                                                    <button type="button" onClick={() => onOpenSession(session)} className="flex min-w-0 flex-1 items-baseline gap-3 text-left hover:text-[var(--blue)]">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onOpenSession(session)}
+                                                        className="flex min-w-0 flex-1 items-baseline gap-3 text-left hover:text-[var(--blue)]"
+                                                    >
                                                         <span className="w-32 shrink-0 truncate text-[var(--ink)]">
                                                             {session.topic}
                                                         </span>
@@ -1625,7 +1936,9 @@ export function ReviewScreen({
                                                                         {'▇'.repeat(10 - bars)}
                                                                     </span>
                                                                 </span>
-                                                                <span className="ml-auto text-[var(--muted)]">{session.score}</span>
+                                                                <span className="ml-auto text-[var(--muted)]">
+                                                                    {session.score}
+                                                                </span>
                                                             </>
                                                         )}
                                                     </button>

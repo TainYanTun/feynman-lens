@@ -55,9 +55,19 @@ export function loadSessions(): SessionRecord[] {
 export function saveSession(session: SessionRecord): SessionRecord[] {
     const ordered = [session, ...loadSessions().filter((entry) => entry.id !== session.id)];
     const recentYoutubeIds = new Set(
-        ordered.filter((entry) => entry.youtube).slice(0, 12).map((entry) => entry.id),
+        ordered
+            .filter((entry) => entry.youtube)
+            .slice(0, 12)
+            .map((entry) => entry.id),
     );
     const sessions = ordered.filter((entry) => !entry.youtube || recentYoutubeIds.has(entry.id)).slice(0, 200);
+    write(SESSIONS_KEY, sessions);
+
+    return sessions;
+}
+
+export function removeSession(id: string): SessionRecord[] {
+    const sessions = loadSessions().filter((session) => session.id !== id);
     write(SESSIONS_KEY, sessions);
 
     return sessions;

@@ -15,11 +15,19 @@ import {
     loadTheme,
     newId,
     removeCard,
+    removeSession,
     saveCard,
     saveSession,
     saveTheme,
 } from '../feynman/storage';
-import type { Analysis, CardRecord, SessionRecord, YoutubeExplanation, YoutubeResponse } from '../feynman/types';
+import type {
+    Analysis,
+    CardRecord,
+    QuizQuestion,
+    SessionRecord,
+    YoutubeExplanation,
+    YoutubeResponse,
+} from '../feynman/types';
 import { EXPLANATION_RUBRIC } from '../feynman/types';
 import { Dot, MoonIcon, SunIcon, Wordmark, cx } from '../feynman/ui';
 
@@ -39,8 +47,12 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
     const [quizTotal, setQuizTotal] = useState(0);
     const [cards, setCards] = useState<CardRecord[]>([]);
     const [sessions, setSessions] = useState<SessionRecord[]>([]);
+    const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
     const [theme, setTheme] = useState<'light' | 'dark'>('light');
     const [youtubeVideo, setYoutubeVideo] = useState<YoutubeExplanation | null>(null);
+    const [youtubeQuizResult, setYoutubeQuizResult] = useState<{ correct: number; total: number } | null>(null);
+    const [youtubeQuizLoading, setYoutubeQuizLoading] = useState(false);
+    const [youtubeQuizError, setYoutubeQuizError] = useState('');
     const [youtubeLoading, setYoutubeLoading] = useState(false);
     const [youtubeError, setYoutubeError] = useState('');
     const [quizCount, setQuizCount] = useState(3);
@@ -69,6 +81,7 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         setExplanation('');
         setAnalysis(null);
         setSubmitError('');
+        setActiveSessionId(null);
         setStep('teach');
         setView('practice');
     }
@@ -80,10 +93,30 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         setExplanation('');
 
         if (session.youtube) {
+            setActiveSessionId(session.id);
             setTopic(session.youtube.title);
             setNotes(session.youtube.transcript);
             setYoutubeVideo(session.youtube);
+            setYoutubeQuizResult(
+                session.quizCorrect !== undefined && session.quizTotal !== undefined
+                    ? { correct: session.quizCorrect, total: session.quizTotal }
+                    : null,
+            );
+            setYoutubeQuizError('');
+            setYoutubeQuizLoading(false);
             setStep('video');
+            return;
+        }
+
+        if (session.explanation && session.analysis) {
+            setTopic(session.topic);
+            setNotes('');
+            setExplanation(session.explanation);
+            setAnalysis(session.analysis);
+            setQuizCorrect(session.quizCorrect ?? 0);
+            setQuizTotal(session.quizTotal ?? 0);
+            setActiveSessionId(session.id);
+            setStep('feedback');
             return;
         }
 
@@ -92,11 +125,19 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         start(session.topic);
     }
 
+    function deleteSession(id: string) {
+        setSessions(removeSession(id));
+        if (activeSessionId === id) {
+            setActiveSessionId(null);
+        }
+    }
+
     function review(card: CardRecord) {
         setTopic(card.topic);
         setNotes('');
         setExplanation('');
         setAnalysis(null);
+        setActiveSessionId(null);
         setSubmitError('');
         setStep('teach');
         setView('practice');
@@ -111,6 +152,12 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         setYoutubeLoading(true);
         setYoutubeError('');
         setYoutubeVideo(null);
+        setYoutubeQuizResult(null);
+        setYoutubeQuizError('');
+        setYoutubeQuizLoading(false);
+        setAnalysis(null);
+        setExplanation('');
+        setActiveSessionId(null);
 
         try {
             const response = await fetch('/api/feynman/youtube', {
@@ -129,24 +176,30 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                 }
                 setYoutubeError(
                     serverMessage ||
-                        (response.status === 503
-                            ? 'The YouTube request timed out before the transcript and AI explanation were ready. Try again once.'
-                            : 'The YouTube video could not be checked. The app server may need to be restarted.'),
+                        (response.status === 429
+                            ? 'You have reached the video request limit for now. Wait before trying another video.'
+                            : response.status === 503
+                              ? 'The YouTube request timed out before the transcript and AI explanation were ready. Try again once.'
+                              : 'The YouTube video could not be checked. The app server may need to be restarted.'),
                 );
                 return;
             }
 
             const data = (await response.json()) as YoutubeResponse;
             if (data.explanation) {
+                const sessionId = newId();
+                setActiveSessionId(null);
+                setYoutubeQuizResult(null);
                 setSessions(
                     saveSession({
-                        id: newId(),
+                        id: sessionId,
                         topic: data.explanation.title,
                         score: 0,
                         createdAt: new Date().toISOString(),
                         youtube: data.explanation,
                     }),
                 );
+                setActiveSessionId(sessionId);
                 setTopic(data.explanation.title);
                 setNotes(data.explanation.transcript);
                 setYoutubeVideo(data.explanation);
@@ -164,9 +217,54 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
     }
 
     function teachBackAboutVideo() {
+        setActiveSessionId(null);
+        setAnalysis(null);
         setExplanation('');
         setSubmitError('');
         setStep('teach');
+    }
+
+    async function startYoutubeQuiz() {
+        if (!youtubeVideo) return;
+        setYoutubeQuizError('');
+
+        if (youtubeVideo.quiz?.length) {
+            setStep('quiz');
+            return;
+        }
+
+        setYoutubeQuizLoading(true);
+        try {
+            const response = await fetch('/api/feynman/youtube/quiz', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ title: youtubeVideo.title, transcript: youtubeVideo.transcript }),
+            });
+            const data = (await response.json().catch(() => null)) as { quiz?: QuizQuestion[]; error?: string } | null;
+            if (!response.ok || !data?.quiz?.length) {
+                const message =
+                    response.status === 404
+                        ? 'The running server does not have the YouTube quiz route yet. Stop cargo run, start it again, then retry.'
+                        : response.status === 429
+                          ? 'You have reached the quiz request limit for now. Wait before trying again.'
+                          : data?.error || 'The video quiz could not be generated. Try again.';
+                throw new Error(message);
+            }
+
+            const updatedVideo = { ...youtubeVideo, quiz: data.quiz };
+            setYoutubeVideo(updatedVideo);
+            const savedSession = sessions.find((session) => session.id === activeSessionId && session.youtube);
+            if (savedSession) {
+                setSessions(saveSession({ ...savedSession, youtube: updatedVideo }));
+            }
+            setStep('quiz');
+        } catch (error) {
+            setYoutubeQuizError(
+                error instanceof Error ? error.message : 'The video quiz could not be generated. Try again.',
+            );
+        } finally {
+            setYoutubeQuizLoading(false);
+        }
     }
 
     async function submit() {
@@ -187,19 +285,27 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                 } | null;
                 const status = body?.provider_status ?? '';
                 const message =
-                    body?.code === 'llm_not_configured'
-                        ? 'AI assessment is not configured. Add LLM_API_KEY to .env and restart the server.'
-                        : /401|403/.test(status)
-                          ? `OpenRouter rejected the key (${status}). Check LLM_API_KEY in .env, then restart the server.`
-                          : /402/.test(status)
-                            ? `OpenRouter rejected the request (${status}). Check your account limits and the selected model.`
-                            : /429/.test(status)
-                              ? `OpenRouter is rate-limiting this free model (${status}). Wait before trying once more.`
-                              : /400/.test(status)
-                                ? `OpenRouter rejected the request format (${status}). Check that the selected model supports structured JSON output.`
-                                : status
-                                  ? `OpenRouter returned ${status}. Check the server log for details.`
-                                  : 'AI assessment failed before a result was returned. Check the server log, then retry once.';
+                    response.status === 429
+                        ? 'You have reached the AI request limit for now. Wait before trying again.'
+                        : body?.code === 'llm_not_configured'
+                          ? 'AI assessment is not configured. Add LLM_API_KEY to .env and restart the server.'
+                          : body?.code === 'llm_incomplete_output'
+                            ? 'OpenRouter cut off its response before finishing. Try fewer quiz questions or a shorter answer. Your answer is still here.'
+                            : body?.code === 'llm_invalid_response'
+                              ? 'OpenRouter returned a response the app could not read. Your answer is still here; retry once.'
+                              : body?.code === 'llm_timeout'
+                                ? 'OpenRouter took too long to respond. Your answer is still here; wait a moment, then retry once.'
+                                : /401|403/.test(status)
+                                  ? `OpenRouter rejected the key (${status}). Check LLM_API_KEY in .env, then restart the server.`
+                                  : /402/.test(status)
+                                    ? `OpenRouter rejected the request (${status}). Check your account limits and the selected model.`
+                                    : /429/.test(status)
+                                      ? `OpenRouter is rate-limiting this free model (${status}). Wait before trying once more.`
+                                      : /400/.test(status)
+                                        ? `OpenRouter rejected the request format (${status}). Check that the selected model supports structured JSON output.`
+                                        : status
+                                          ? `OpenRouter returned ${status}. Check the server log for details.`
+                                          : 'AI assessment failed before a result was returned. Check the server log, then retry once.';
                 setSubmitError(`${message} Your answer is still here and was not scored.`);
                 return;
             }
@@ -214,6 +320,18 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                 return;
             }
 
+            const sessionId = activeSessionId ?? newId();
+            setActiveSessionId(sessionId);
+            setSessions(
+                saveSession({
+                    id: sessionId,
+                    topic,
+                    score: data.analysis.score,
+                    createdAt: new Date().toISOString(),
+                    explanation,
+                    analysis: data.analysis,
+                }),
+            );
             setAnalysis(data.analysis);
             setStep('feedback');
         } catch {
@@ -226,6 +344,18 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
     }
 
     function completeQuiz(correct: number, total: number) {
+        if (!analysis && youtubeVideo) {
+            setQuizCorrect(correct);
+            setQuizTotal(total);
+            setYoutubeQuizResult({ correct, total });
+            const videoSession = sessions.find((session) => session.id === activeSessionId && session.youtube);
+            if (videoSession) {
+                setSessions(saveSession({ ...videoSession, quizCorrect: correct, quizTotal: total }));
+            }
+            setStep('video');
+            return;
+        }
+
         if (!analysis) {
             return;
         }
@@ -251,7 +381,20 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                 createdAt: now,
             }),
         );
-        setSessions(saveSession({ id: newId(), topic, score: analysis.score, createdAt: now }));
+        const sessionId = activeSessionId ?? newId();
+        setSessions(
+            saveSession({
+                id: sessionId,
+                topic,
+                score: analysis.score,
+                createdAt: now,
+                explanation,
+                analysis,
+                quizCorrect: correct,
+                quizTotal: total,
+            }),
+        );
+        setActiveSessionId(null);
         setStep('saved');
     }
 
@@ -266,6 +409,7 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
         setExplanation('');
         setAnalysis(null);
         setYoutubeVideo(null);
+        setYoutubeQuizResult(null);
         setYoutubeError('');
     }
 
@@ -378,17 +522,42 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                     </li>
                                 )}
                                 {sessions.slice(0, 12).map((session) => (
-                                    <li key={session.id}>
+                                    <li
+                                        key={session.id}
+                                        className="group relative flex items-center rounded-[4px] hover:bg-[var(--canvas)]/60"
+                                    >
                                         <button
                                             type="button"
                                             onClick={() => openSession(session)}
-                                            className="group flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left font-mono text-[11px] text-[var(--muted)] hover:bg-[var(--canvas)]/60 hover:text-[var(--ink)]"
+                                            className="flex min-w-0 flex-1 items-center gap-2 rounded-[4px] px-2 py-1 text-left font-mono text-[11px] text-[var(--muted)] hover:text-[var(--ink)]"
                                         >
                                             <span className="text-[var(--subtle)] group-hover:text-[var(--blue)]">
                                                 ·
                                             </span>
                                             <span className="min-w-0 flex-1 truncate">{session.topic}</span>
-                                            <span className="text-[var(--subtle)]">{session.youtube ? 'video' : session.score}</span>
+                                            <span className="w-7 shrink-0 text-right text-[var(--subtle)] opacity-0 sm:opacity-100 sm:group-hover:opacity-0 sm:group-focus-within:opacity-0">
+                                                {session.youtube ? 'video' : session.score}
+                                            </span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => deleteSession(session.id)}
+                                            aria-label={`Delete ${session.topic} session`}
+                                            title="Delete session"
+                                            className="absolute right-1 flex size-6 shrink-0 items-center justify-center rounded bg-[var(--canvas)] text-[var(--subtle)] opacity-100 transition hover:bg-[var(--panel)] hover:text-[var(--red)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--blue)] sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                                        >
+                                            <svg
+                                                aria-hidden="true"
+                                                viewBox="0 0 16 16"
+                                                className="size-3.5"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                strokeWidth="1.4"
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            >
+                                                <path d="M3 4.5h10M6 4.5V3h4v1.5m2 0-.6 8H4.6l-.6-8m3 2.2v3.6m2-3.6v3.6" />
+                                            </svg>
                                         </button>
                                     </li>
                                 ))}
@@ -456,6 +625,10 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                             video={youtubeVideo}
                                             onBack={() => setStep('home')}
                                             onTeachBack={teachBackAboutVideo}
+                                            onQuiz={startYoutubeQuiz}
+                                            quizResult={youtubeQuizResult}
+                                            quizLoading={youtubeQuizLoading}
+                                            quizError={youtubeQuizError}
                                         />
                                     </div>
                                 )}
@@ -491,12 +664,12 @@ export default function Feynman({ llmConfigured }: { llmConfigured: boolean }) {
                                     </div>
                                 )}
 
-                                {step === 'quiz' && analysis && (
+                                {step === 'quiz' && (analysis || youtubeVideo) && (
                                     <div className="h-full">
                                         <QuickCheckScreen
                                             topic={topic}
-                                            questions={analysis.quiz}
-                                            onBack={() => setStep('feedback')}
+                                            questions={analysis?.quiz ?? youtubeVideo?.quiz ?? []}
+                                            onBack={() => setStep(analysis ? 'feedback' : 'video')}
                                             onComplete={completeQuiz}
                                         />
                                     </div>

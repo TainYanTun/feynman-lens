@@ -1,11 +1,13 @@
 use laravel::http::client;
 use laravel::prelude::*;
+use laravel::stream::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::services::Llm;
 
 const MAX_YOUTUBE_TRANSCRIPT_CHARS: usize = 50_000;
+const MAX_CAPTION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,15 +55,36 @@ pub struct QuizQuestion {
     #[serde(rename = "type")]
     pub kind: QuizKind,
     pub question: String,
+    #[serde(default)]
+    pub scenario: Option<String>,
+    #[serde(default)]
     pub options: Vec<String>,
+    #[serde(default)]
     pub answer: usize,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub correct_order: Vec<usize>,
+    #[serde(default)]
+    pub pairs: Vec<QuizPair>,
     pub explanation: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuizPair {
+    pub left: String,
+    pub right: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum QuizKind {
+    #[default]
     Mcq,
+    ScenarioMcq,
+    Order,
+    Match,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +98,7 @@ pub struct YoutubeExplanation {
     pub slides: Vec<LessonSlide>,
     pub geography_note: String,
     pub places: Vec<VideoPlace>,
+    pub quiz: Vec<QuizQuestion>,
     pub transcript: String,
 }
 
@@ -140,6 +164,17 @@ pub async fn analyze(
     }
 
     let key = config.api_key.as_deref().unwrap_or_default();
+    let quiz_format_guidance = match quiz_count {
+        1..=3 => {
+            "Keep this short quiz focused. Use the clearest format for each question; a direct or short scenario multiple-choice question is usually best."
+        }
+        4..=6 => {
+            "Because this is a larger quiz, include at least one short scenario multiple-choice question and use ordering or matching when the topic has a meaningful sequence or clear concept pairs. Keep direct multiple choice where it fits best."
+        }
+        _ => {
+            "Because this is a long quiz, use a useful mix of direct multiple choice, short scenario multiple choice, ordering, and matching. Include ordering and matching when the topic supports them; do not force formats that test nothing meaningful."
+        }
+    };
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.4,
@@ -150,7 +185,7 @@ pub async fn analyze(
             {
                 "role": "user",
                 "content": format!(
-                    "{}\n\nCreate exactly {quiz_count} quiz questions.",
+                    "{}\n\nCreate exactly {quiz_count} quiz questions. {quiz_format_guidance}",
                     user_prompt(topic, notes, explanation)
                 )
             },
@@ -184,6 +219,14 @@ pub async fn analyze(
         ))
     })?;
     let content = choice.message.content.as_deref().unwrap_or("");
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(laravel::Error::msg(format!(
+            "the language model returned incomplete output at its token limit (model={}, prompt_tokens={}, completion_tokens={})",
+            completion.model.as_deref().unwrap_or("unknown"),
+            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
+            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
+        )));
+    }
     if content.trim().is_empty() {
         let finish_reason = choice.finish_reason.as_deref().unwrap_or("unknown");
         let reasoning_tokens = completion
@@ -200,12 +243,79 @@ pub async fn analyze(
         )));
     }
 
-    let mut analysis: Analysis =
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ModelAnalysis {
+        score: u8,
+        rubric: Vec<RubricScore>,
+        summary: String,
+        strengths: Vec<String>,
+        gaps: Vec<Gap>,
+        simple_version: String,
+        analogy: String,
+        #[serde(default)]
+        quiz: Vec<serde_json::Value>,
+    }
+
+    let response: ModelAnalysis =
         serde_json::from_str(content).map_err(|error| laravel::Error::msg(format!("invalid model output: {error}")))?;
+    let mut quiz = response
+        .quiz
+        .into_iter()
+        .filter_map(|question| serde_json::from_value::<QuizQuestion>(question).ok())
+        .filter(is_valid_quiz_question)
+        .collect::<Vec<_>>();
+    quiz.truncate(quiz_count as usize);
+    let mut analysis = Analysis {
+        score: response.score,
+        rubric: response.rubric,
+        summary: response.summary,
+        strengths: response.strengths,
+        gaps: response.gaps,
+        simple_version: response.simple_version,
+        analogy: response.analogy,
+        quiz,
+    };
     analysis.rubric = normalize_rubric(analysis.rubric);
     analysis.score = analysis.rubric.iter().map(|item| item.earned).sum();
-    analysis.quiz.truncate(quiz_count as usize);
     Ok(Some(analysis))
+}
+
+fn is_valid_quiz_question(question: &QuizQuestion) -> bool {
+    if question.question.trim().is_empty() || question.explanation.trim().is_empty() {
+        return false;
+    }
+
+    match question.kind {
+        QuizKind::Mcq => question.options.len() == 4 && question.answer < question.options.len(),
+        QuizKind::ScenarioMcq => {
+            question
+                .scenario
+                .as_deref()
+                .is_some_and(|scenario| !scenario.trim().is_empty())
+                && question.options.len() == 4
+                && question.answer < question.options.len()
+        }
+        QuizKind::Order => {
+            (3..=5).contains(&question.items.len())
+                && question.correct_order.len() == question.items.len()
+                && question.items.iter().all(|item| !item.trim().is_empty())
+                && question.correct_order.iter().all(|index| *index < question.items.len())
+                && question
+                    .correct_order
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == question.items.len()
+        }
+        QuizKind::Match => {
+            (3..=5).contains(&question.pairs.len())
+                && question
+                    .pairs
+                    .iter()
+                    .all(|pair| !pair.left.trim().is_empty() && !pair.right.trim().is_empty())
+        }
+    }
 }
 
 fn normalize_rubric(scores: Vec<RubricScore>) -> Vec<RubricScore> {
@@ -231,6 +341,12 @@ fn normalize_rubric(scores: Vec<RubricScore>) -> Vec<RubricScore> {
 pub async fn explain_youtube(url: &str) -> laravel::Result<YoutubeExplanation> {
     let video_id = youtube_video_id(url).ok_or_else(|| laravel::Error::msg("That is not a YouTube video link."))?;
 
+    let app_config = laravel::config();
+    let config = app_config.section::<Llm>();
+    if !config.is_configured() {
+        return Err(laravel::Error::msg("AI explanation is not configured."));
+    }
+
     let title = youtube_title(&video_id)
         .await
         .unwrap_or_else(|_| "YouTube video".to_string());
@@ -239,13 +355,70 @@ pub async fn explain_youtube(url: &str) -> laravel::Result<YoutubeExplanation> {
         return Err(laravel::Error::msg("youtube_transcript_too_long"));
     }
 
+    explain_transcript_with_llm(&title, &transcript, config).await
+}
+
+pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Result<Vec<QuizQuestion>> {
     let app_config = laravel::config();
     let config = app_config.section::<Llm>();
     if !config.is_configured() {
-        return Err(laravel::Error::msg("AI explanation is not configured."));
+        return Err(laravel::Error::msg("AI quiz generation is not configured."));
     }
 
-    explain_transcript_with_llm(&title, &transcript, &config).await
+    let mut request_body = json!({
+        "model": config.model,
+        "temperature": 0.2,
+        "max_completion_tokens": 1000,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            {
+                "role": "system",
+                "content": "Create exactly 3 concise quiz questions based only on the video transcript. Include one short, plain-language scenario_mcq to check application. Use order or match only when they naturally test an important sequence or clear concept pairs. For mcq and scenario_mcq provide four options and a zero-based answer index. For order provide 3-5 scrambled items and correctOrder as their zero-based indexes. For match provide 3-5 distinct left/right pairs. Every question needs a concise explanation. Return only JSON shaped as {\"quiz\":[{\"type\":\"mcq|scenario_mcq|order|match\",\"question\":\"...\",\"scenario\":\"scenario_mcq only\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":0,\"items\":[\"...\",\"...\",\"...\"],\"correctOrder\":[0,1,2],\"pairs\":[{\"left\":\"...\",\"right\":\"...\"}],\"explanation\":\"...\"}]}. Do not invent facts."
+            },
+            {
+                "role": "user",
+                "content": format!("Video: {title}\n\nTranscript:\n{transcript}")
+            }
+        ]
+    });
+    if config.model == "meta/muse-ember-1.1:free" {
+        request_body["reasoning"] = json!({ "effort": "minimal" });
+    }
+
+    let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
+        .token(config.api_key.as_deref().unwrap_or_default())
+        .accept_json()
+        .timeout(45.seconds())
+        .json(request_body)
+        .await?;
+    if response.client_error() || response.server_error() {
+        return Err(laravel::Error::msg(format!(
+            "the language model returned {}",
+            response.status()
+        )));
+    }
+
+    #[derive(Deserialize)]
+    struct QuizResponse {
+        quiz: Vec<QuizQuestion>,
+    }
+
+    let completion: ChatCompletion = response.json()?;
+    let content = completion
+        .choices
+        .first()
+        .and_then(|choice| choice.message.content.as_deref())
+        .unwrap_or("");
+    let mut quiz = serde_json::from_str::<QuizResponse>(content)
+        .map_err(|error| laravel::Error::msg(format!("invalid YouTube quiz: {error}")))?
+        .quiz;
+    quiz.retain(is_valid_quiz_question);
+    quiz.truncate(3);
+    if quiz.is_empty() {
+        return Err(laravel::Error::msg("the AI returned no usable YouTube quiz questions"));
+    }
+
+    Ok(quiz)
 }
 
 fn user_prompt(topic: &str, notes: Option<&str>, explanation: &str) -> String {
@@ -344,26 +517,24 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
             }))
             .await?;
 
-    if player_response.successful() {
-        if let Ok(player) = player_response.json::<serde_json::Value>() {
-            if let Some(tracks) = player
-                .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
-                .and_then(|value| value.as_array())
-            {
-                let ordered_tracks = tracks
+    if player_response.successful()
+        && let Ok(player) = player_response.json::<serde_json::Value>()
+        && let Some(tracks) = player
+            .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
+            .and_then(|value| value.as_array())
+    {
+        let ordered_tracks = tracks
+            .iter()
+            .filter(|track| track["languageCode"].as_str() == Some("en"))
+            .chain(
+                tracks
                     .iter()
-                    .filter(|track| track["languageCode"].as_str() == Some("en"))
-                    .chain(
-                        tracks
-                            .iter()
-                            .filter(|track| track["languageCode"].as_str() != Some("en")),
-                    )
-                    .collect::<Vec<_>>();
+                    .filter(|track| track["languageCode"].as_str() != Some("en")),
+            )
+            .collect::<Vec<_>>();
 
-                if let Some(transcript) = fetch_caption_tracks(&ordered_tracks).await {
-                    return Ok(transcript);
-                }
-            }
+        if let Some(transcript) = fetch_caption_tracks(&ordered_tracks).await? {
+            return Ok(transcript);
         }
     }
 
@@ -398,7 +569,7 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
         ordered_tracks = tracks;
     }
 
-    if let Some(transcript) = fetch_caption_tracks_refs(&ordered_tracks).await {
+    if let Some(transcript) = fetch_caption_tracks_refs(&ordered_tracks).await? {
         return Ok(transcript);
     }
 
@@ -407,7 +578,7 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
     ))
 }
 
-async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> Option<String> {
+async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> laravel::Result<Option<String>> {
     for track in tracks.iter().take(2) {
         let Some(base_url) = track["baseUrl"].as_str() else {
             continue;
@@ -418,23 +589,37 @@ async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> Option<String> {
         let separator = if base_url.contains('?') { "&" } else { "?" };
         let caption_url = format!("{base_url}{separator}fmt=srv3");
 
-        let Ok(response) = client::get(caption_url).accept("text/xml").timeout(12.seconds()).await else {
+        let Ok(response) = client::get(caption_url)
+            .accept("text/xml")
+            .timeout(12.seconds())
+            .stream()
+            .await
+        else {
             continue;
         };
         if !response.successful() {
             continue;
         }
 
-        let text = response.text();
-        let transcript = clean_caption_text(text.as_ref());
+        let mut chunks = response.chunks();
+        let mut body = Vec::new();
+        while let Some(chunk) = chunks.try_next().await? {
+            if body.len() + chunk.len() > MAX_CAPTION_RESPONSE_BYTES {
+                return Err(laravel::Error::msg("youtube_transcript_too_large"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+
+        let text = String::from_utf8_lossy(&body);
+        let transcript = clean_caption_text(&text);
         if transcript.trim().len() >= 40 {
-            return Some(transcript);
+            return Ok(Some(transcript));
         }
     }
-    None
+    Ok(None)
 }
 
-async fn fetch_caption_tracks_refs(tracks: &[serde_json::Value]) -> Option<String> {
+async fn fetch_caption_tracks_refs(tracks: &[serde_json::Value]) -> laravel::Result<Option<String>> {
     let refs = tracks.iter().collect::<Vec<_>>();
     fetch_caption_tracks(&refs).await
 }
@@ -579,12 +764,12 @@ async fn explain_transcript_with_llm(
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.3,
-        "max_completion_tokens": 1800,
+        "max_completion_tokens": 2600,
         "response_format": { "type": "json_object" },
         "messages": [
             {
                 "role": "system",
-                "content": "You are an engaging teacher and visual storyteller. Read the entire transcript before deciding what matters. Identify the premise (the question, problem, or idea that motivates the video) and its goal (what the video wants the viewer to understand or be able to do). Explain the whole arc in 2-4 clear paragraphs. Select 3-6 genuinely important takeaways, prioritizing the thesis, essential mechanisms, evidence or examples, important caveats, and conclusion. Explain why each takeaway matters; omit incidental details.\n\nDesign a variable sequence of 3-7 animation slides that tells this video's story. Choose the number, order, titles, and content from this transcript; do not use a fixed slide checklist or make one slide per key point. Each slide should advance the explanation. Choose a diagram kind that fits that slide's idea, and do not repeat a diagram kind unless the content calls for it. Supported kinds: overview (2-4 related labels and a center), cause_effect (2 labels and a relation), parts (a whole plus 2-3 parts), comparison (2 labels and a relation), sequence (2-4 ordered labels), equation (2 labels and a relation), highlight (one label). Keep diagram labels concise enough to fit in a visual.\n\nKeep animation copy short: slide titles must be 7 words or fewer, each slide body must be one short sentence of 16 words or fewer, and each diagram label must be 4 words or fewer. Use a brief phrase instead of a long sentence when that reads better. Put nuance and context in the written explanation, not on the slides.\n\nIdentify up to 6 places that are genuinely important to understanding this video's story. Do not pin places mentioned only in passing. Give each place its approximate latitude and longitude, and explain briefly why it matters. If geography is not important to the video, return an empty places array and say so in geographyNote. Do not invent place connections.\n\nUse only information from the transcript. Never invent a premise, goal, example, claim, or visual relationship. If the transcript does not establish something, say so plainly. Return only a JSON object with this shape: {\"premise\":\"...\",\"goal\":\"...\",\"explanation\":\"...\",\"keyPoints\":[{\"title\":\"...\",\"detail\":\"...\",\"significance\":\"why this matters to the video's main idea\"}],\"slides\":[{\"label\":\"story role\",\"title\":\"...\",\"body\":\"...\",\"diagram\":{\"kind\":\"overview|cause_effect|parts|comparison|sequence|equation|highlight\",\"labels\":[\"...\"],\"relation\":\"...\",\"center\":\"...\"}}],\"geographyNote\":\"...\",\"places\":[{\"name\":\"...\",\"latitude\":0,\"longitude\":0,\"significance\":\"...\"}]}"
+                "content": "You are an engaging teacher and visual storyteller. Read the entire transcript before deciding what matters. Identify the premise (the question, problem, or idea that motivates the video) and its goal (what the video wants the viewer to understand or be able to do). Explain the whole arc in 2-4 clear paragraphs. Select 3-6 genuinely important takeaways, prioritizing the thesis, essential mechanisms, evidence or examples, important caveats, and conclusion. Explain why each takeaway matters; omit incidental details.\n\nDesign a variable sequence of 3-7 animation slides that tells this video's story. Choose the number, order, titles, and content from this transcript; do not use a fixed slide checklist or make one slide per key point. Each slide should advance the explanation. Choose a diagram kind that fits that slide's idea, and do not repeat a diagram kind unless the content calls for it. Supported kinds: overview (2-4 related labels and a center), cause_effect (2 labels and a relation), parts (a whole plus 2-3 parts), comparison (2 labels and a relation), sequence (2-4 ordered labels), equation (2 labels and a relation), highlight (one label). Keep diagram labels concise enough to fit in a visual.\n\nKeep animation copy short: slide titles must be 7 words or fewer, each slide body must be one short sentence of 16 words or fewer, and each diagram label must be 4 words or fewer. Use a brief phrase instead of a long sentence when that reads better. Put nuance and context in the written explanation, not on the slides.\n\nIdentify up to 6 places that are genuinely important to understanding this video's story. Do not pin places mentioned only in passing. Give each place its approximate latitude and longitude, and explain briefly why it matters. If geography is not important to the video, return an empty places array and say so in geographyNote. Do not invent place connections.\n\nCreate exactly 3 concise quiz questions from the video's central ideas. Include one short, plain-language scenario_mcq to check application. Use order or match instead of a direct multiple-choice question only when it naturally tests an important sequence or clear concept pairs; do not force those formats. Every question needs a concise explanation. For mcq and scenario_mcq provide four options and a zero-based answer index. For order provide 3-5 scrambled items and correctOrder as their zero-based indexes. For match provide 3-5 clear left/right pairs.\n\nUse only information from the transcript. Never invent a premise, goal, example, claim, or visual relationship. If the transcript does not establish something, say so plainly. Return only a JSON object with this shape: {\"premise\":\"...\",\"goal\":\"...\",\"explanation\":\"...\",\"keyPoints\":[{\"title\":\"...\",\"detail\":\"...\",\"significance\":\"why this matters to the video's main idea\"}],\"slides\":[{\"label\":\"story role\",\"title\":\"...\",\"body\":\"...\",\"diagram\":{\"kind\":\"overview|cause_effect|parts|comparison|sequence|equation|highlight\",\"labels\":[\"...\"],\"relation\":\"...\",\"center\":\"...\"}}],\"geographyNote\":\"...\",\"places\":[{\"name\":\"...\",\"latitude\":0,\"longitude\":0,\"significance\":\"...\"}],\"quiz\":[{\"type\":\"mcq|scenario_mcq|order|match\",\"question\":\"...\",\"scenario\":\"scenario_mcq only\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":0,\"items\":[\"...\",\"...\",\"...\"],\"correctOrder\":[0,1,2],\"pairs\":[{\"left\":\"...\",\"right\":\"...\"}],\"explanation\":\"...\"}]}"
             },
             {
                 "role": "user",
@@ -629,6 +814,8 @@ async fn explain_transcript_with_llm(
         geography_note: String,
         #[serde(default)]
         places: Vec<VideoPlace>,
+        #[serde(default)]
+        quiz: Vec<QuizQuestion>,
     }
 
     let mut answer = serde_json::from_str::<VideoAnswer>(content)
@@ -654,6 +841,8 @@ async fn explain_transcript_with_llm(
             && !place.significance.trim().is_empty()
     });
     answer.places.truncate(6);
+    answer.quiz.retain(is_valid_quiz_question);
+    answer.quiz.truncate(3);
     for slide in &mut answer.slides {
         slide.diagram.labels.truncate(4);
         if slide.diagram.labels.is_empty() {
@@ -686,6 +875,7 @@ async fn explain_transcript_with_llm(
         slides: answer.slides,
         geography_note: answer.geography_note,
         places: answer.places,
+        quiz: answer.quiz,
         transcript: transcript.to_string(),
     })
 }
@@ -756,10 +946,14 @@ Respond with a single JSON object, no prose, using exactly this shape:
   "analogy": "<one memorable analogy>",
   "quiz": [
     {
-      "type": "mcq",
-      "question": "<question targeting a gap or core idea>",
+      "type": "mcq | scenario_mcq | order | match",
+      "question": "<clear prompt>",
+      "scenario": "<short realistic case, for scenario_mcq only>",
       "options": ["<option>", "<option>", "<option>", "<option>"],
-      "answer": <0-based index of the correct option>,
+      "answer": <0-based correct option index for mcq and scenario_mcq>,
+      "items": ["<step>", "<step>", "<step>"],
+      "correctOrder": [<item index>, <item index>, <item index>],
+      "pairs": [{"left":"<concept>","right":"<matching meaning>"}],
       "explanation": "<why that answer is right>"
     }
   ]
@@ -770,6 +964,10 @@ Rules:
 - The total score must equal the sum of rubric earned points.
 - Return 1-3 gaps only when useful, ordered by importance. Each is a real misunderstanding or important omission, not a minor wording preference.
 - If the explanation is correct, return few or no gaps and a high score.
-- Return exactly the requested number of quiz questions (from 1 to 10), with 4 options each.
+- Return exactly the requested number of quiz questions (from 1 to 10). Use mcq for a direct concept check, scenario_mcq for applying the idea to a short realistic case, order for arranging 3-5 shuffled steps or events, and match for pairing 3-5 related concepts. Choose formats that fit the topic and vary them when useful; do not force a format that does not fit.
+- For mcq and scenario_mcq, provide exactly 4 plausible options and a zero-based answer index. scenario_mcq must include a concise scenario.
+- For order, provide 3-5 items in a deliberately scrambled order and correctOrder as their zero-based indices in the correct sequence.
+- For match, provide 3-5 unambiguous left/right pairs. Keep left and right texts distinct enough to match without guesswork.
+- Every quiz question must include a concise explanation of the reasoning. Do not use fields irrelevant to its type.
 - When notes are provided, treat them as authoritative and never contradict them.
 - Never invent facts."#;

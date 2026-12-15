@@ -6,7 +6,7 @@ async fn the_feynman_page_renders(app: Application) {
 }
 
 #[laravel::test]
-async fn the_analyze_endpoint_falls_back_to_demo_without_a_key(app: Application) {
+async fn the_analyze_endpoint_does_not_fabricate_a_result_without_a_key(app: Application) {
     app.post("/api/feynman/analyze")
         .json(json!({
             "topic": "Osmosis",
@@ -14,8 +14,8 @@ async fn the_analyze_endpoint_falls_back_to_demo_without_a_key(app: Application)
             "explanation": "Osmosis is when water moves from low to high concentration through a membrane.",
         }))
         .await
-        .assert_ok()
-        .assert_json(json!({ "source": "demo" }));
+        .assert_status(503)
+        .assert_json(json!({ "code": "llm_not_configured" }));
 }
 
 #[laravel::test]
@@ -31,7 +31,7 @@ async fn the_youtube_endpoint_rejects_a_non_youtube_link(app: Application) {
     app.post("/api/feynman/youtube")
         .json(json!({ "url": "https://example.com/video" }))
         .await
-        .assert_ok()
+        .assert_status(422)
         .assert_json(json!({
             "source": "youtube",
             "error": "That is not a YouTube video link.",
@@ -87,5 +87,6 @@ async fn the_analyze_endpoint_accepts_ten_quiz_questions(app: Application) {
             "quizCount": 10,
         }))
         .await
-        .assert_ok();
+        .assert_status(503)
+        .assert_json(json!({ "code": "llm_not_configured" }));
 }
