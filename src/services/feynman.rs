@@ -178,7 +178,7 @@ pub async fn analyze(
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.4,
-        "max_completion_tokens": 1200 + quiz_count as u16 * 120,
+        "max_completion_tokens": 5000,
         "response_format": { "type": "json_object" },
         "messages": [
             { "role": "system", "content": SYSTEM_PROMPT },
@@ -198,7 +198,7 @@ pub async fn analyze(
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(key)
         .accept_json()
-        .timeout(45.seconds())
+        .timeout(110.seconds())
         .json(request_body)
         .await?;
 
@@ -368,7 +368,7 @@ pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Resu
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.2,
-        "max_completion_tokens": 1000,
+        "max_completion_tokens": 1600,
         "response_format": { "type": "json_object" },
         "messages": [
             {
@@ -388,7 +388,7 @@ pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Resu
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(config.api_key.as_deref().unwrap_or_default())
         .accept_json()
-        .timeout(45.seconds())
+        .timeout(110.seconds())
         .json(request_body)
         .await?;
     if response.client_error() || response.server_error() {
@@ -764,7 +764,7 @@ async fn explain_transcript_with_llm(
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.3,
-        "max_completion_tokens": 2600,
+        "max_completion_tokens": 4000,
         "response_format": { "type": "json_object" },
         "messages": [
             {
@@ -784,7 +784,7 @@ async fn explain_transcript_with_llm(
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(key)
         .accept_json()
-        .timeout(90.seconds())
+        .timeout(110.seconds())
         .json(request_body)
         .await?;
 

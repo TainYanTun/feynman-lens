@@ -63,7 +63,7 @@ available free model:
 ```dotenv
 LLM_API_KEY=your-openrouter-key
 LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_MODEL=meta/muse-ember-1.1:free
+LLM_MODEL=openrouter/free
 ```
 
 Keep the key on the server and never put it in frontend code or a `VITE_` variable.
