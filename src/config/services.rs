@@ -15,7 +15,7 @@ pub struct Llm {
     #[env("LLM_BASE_URL", default = "https://openrouter.ai/api/v1")]
     pub base_url: String,
 
-    #[env("LLM_MODEL", default = "openrouter/free")]
+    #[env("LLM_MODEL", default = "nvidia/nemotron-3.5-lightning:free")]
     pub model: String,
 }
 
