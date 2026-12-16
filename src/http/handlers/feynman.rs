@@ -103,6 +103,11 @@ pub async fn youtube(Valid(input): Valid<YoutubeLink>) -> Response {
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "This video’s transcript is too large to process safely. Try a shorter video.",
                 )
+            } else if error_message.contains("readable transcript") {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "The server could not read this video's captions. Try another video or retry later.",
+                )
             } else if error_message == "AI explanation is not configured." {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,

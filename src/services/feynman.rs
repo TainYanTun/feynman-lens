@@ -522,7 +522,7 @@ async fn hosted_transcript(video_id: &str) -> Option<String> {
     let url = format!(
         "https://vid2context.com/api/v1/transcript?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{video_id}&format=text"
     );
-    for attempt in 0..6 {
+    for attempt in 0..10 {
         let response = client::get(&url).accept("text/plain").timeout(30.seconds()).await.ok();
         if let Some(response) = response
             && response.successful()
@@ -533,7 +533,7 @@ async fn hosted_transcript(video_id: &str) -> Option<String> {
                 return Some(transcript.to_owned());
             }
         }
-        if attempt < 5 {
+        if attempt < 9 {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         }
     }
