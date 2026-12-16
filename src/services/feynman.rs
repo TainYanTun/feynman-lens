@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::config::services::Llm;
 
-const MAX_YOUTUBE_TRANSCRIPT_CHARS: usize = 50_000;
+const MAX_YOUTUBE_TRANSCRIPT_CHARS: usize = 12_000;
 const MAX_CAPTION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,14 +191,12 @@ pub async fn analyze(
             },
         ],
     });
-    if config.model == "meta/muse-ember-1.1:free" {
-        request_body["reasoning"] = json!({ "effort": "minimal" });
-    }
+    request_body["reasoning"] = json!({ "effort": "minimal" });
 
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(key)
         .accept_json()
-        .timeout(110.seconds())
+        .timeout(150.seconds())
         .json(request_body)
         .await?;
 
@@ -381,14 +379,12 @@ pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Resu
             }
         ]
     });
-    if config.model == "meta/muse-ember-1.1:free" {
-        request_body["reasoning"] = json!({ "effort": "minimal" });
-    }
+    request_body["reasoning"] = json!({ "effort": "minimal" });
 
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(config.api_key.as_deref().unwrap_or_default())
         .accept_json()
-        .timeout(110.seconds())
+        .timeout(150.seconds())
         .json(request_body)
         .await?;
     if response.client_error() || response.server_error() {
@@ -409,6 +405,19 @@ pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Resu
         .first()
         .and_then(|choice| choice.message.content.as_deref())
         .unwrap_or("");
+    if completion
+        .choices
+        .first()
+        .and_then(|choice| choice.finish_reason.as_deref())
+        == Some("length")
+    {
+        return Err(laravel::Error::msg(
+            "the language model returned incomplete output at its token limit",
+        ));
+    }
+    if content.trim().is_empty() {
+        return Err(laravel::Error::msg("the language model returned empty content"));
+    }
     let mut quiz = serde_json::from_str::<QuizResponse>(content)
         .map_err(|error| laravel::Error::msg(format!("invalid YouTube quiz: {error}")))?
         .quiz;
@@ -501,6 +510,37 @@ async fn youtube_title(video_id: &str) -> laravel::Result<String> {
 }
 
 async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
+    match direct_youtube_transcript(video_id).await {
+        Ok(transcript) => Ok(transcript),
+        Err(error) => hosted_transcript(video_id).await.ok_or(error),
+    }
+}
+
+/// YouTube rate-limits caption downloads from cloud IPs, so fall back to a hosted
+/// transcript reader when the direct caption URLs fail.
+async fn hosted_transcript(video_id: &str) -> Option<String> {
+    let url = format!(
+        "https://vid2context.com/api/v1/transcript?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{video_id}&format=text"
+    );
+    for attempt in 0..6 {
+        let response = client::get(&url).accept("text/plain").timeout(30.seconds()).await.ok();
+        if let Some(response) = response
+            && response.successful()
+        {
+            let text = response.text();
+            let transcript = text.trim();
+            if transcript.chars().count() >= 40 {
+                return Some(transcript.to_owned());
+            }
+        }
+        if attempt < 5 {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
+    }
+    None
+}
+
+async fn direct_youtube_transcript(video_id: &str) -> laravel::Result<String> {
     let player_response =
         client::post("https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8")
             .header("User-Agent", "com.google.android.youtube/20.10.38")
@@ -764,12 +804,12 @@ async fn explain_transcript_with_llm(
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.3,
-        "max_completion_tokens": 4000,
+        "max_completion_tokens": 5000,
         "response_format": { "type": "json_object" },
         "messages": [
             {
                 "role": "system",
-                "content": "You are an engaging teacher and visual storyteller. Read the entire transcript before deciding what matters. Identify the premise (the question, problem, or idea that motivates the video) and its goal (what the video wants the viewer to understand or be able to do). Explain the whole arc in 2-4 clear paragraphs. Select 3-6 genuinely important takeaways, prioritizing the thesis, essential mechanisms, evidence or examples, important caveats, and conclusion. Explain why each takeaway matters; omit incidental details.\n\nDesign a variable sequence of 3-7 animation slides that tells this video's story. Choose the number, order, titles, and content from this transcript; do not use a fixed slide checklist or make one slide per key point. Each slide should advance the explanation. Choose a diagram kind that fits that slide's idea, and do not repeat a diagram kind unless the content calls for it. Supported kinds: overview (2-4 related labels and a center), cause_effect (2 labels and a relation), parts (a whole plus 2-3 parts), comparison (2 labels and a relation), sequence (2-4 ordered labels), equation (2 labels and a relation), highlight (one label). Keep diagram labels concise enough to fit in a visual.\n\nKeep animation copy short: slide titles must be 7 words or fewer, each slide body must be one short sentence of 16 words or fewer, and each diagram label must be 4 words or fewer. Use a brief phrase instead of a long sentence when that reads better. Put nuance and context in the written explanation, not on the slides.\n\nIdentify up to 6 places that are genuinely important to understanding this video's story. Do not pin places mentioned only in passing. Give each place its approximate latitude and longitude, and explain briefly why it matters. If geography is not important to the video, return an empty places array and say so in geographyNote. Do not invent place connections.\n\nCreate exactly 3 concise quiz questions from the video's central ideas. Include one short, plain-language scenario_mcq to check application. Use order or match instead of a direct multiple-choice question only when it naturally tests an important sequence or clear concept pairs; do not force those formats. Every question needs a concise explanation. For mcq and scenario_mcq provide four options and a zero-based answer index. For order provide 3-5 scrambled items and correctOrder as their zero-based indexes. For match provide 3-5 clear left/right pairs.\n\nUse only information from the transcript. Never invent a premise, goal, example, claim, or visual relationship. If the transcript does not establish something, say so plainly. Return only a JSON object with this shape: {\"premise\":\"...\",\"goal\":\"...\",\"explanation\":\"...\",\"keyPoints\":[{\"title\":\"...\",\"detail\":\"...\",\"significance\":\"why this matters to the video's main idea\"}],\"slides\":[{\"label\":\"story role\",\"title\":\"...\",\"body\":\"...\",\"diagram\":{\"kind\":\"overview|cause_effect|parts|comparison|sequence|equation|highlight\",\"labels\":[\"...\"],\"relation\":\"...\",\"center\":\"...\"}}],\"geographyNote\":\"...\",\"places\":[{\"name\":\"...\",\"latitude\":0,\"longitude\":0,\"significance\":\"...\"}],\"quiz\":[{\"type\":\"mcq|scenario_mcq|order|match\",\"question\":\"...\",\"scenario\":\"scenario_mcq only\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":0,\"items\":[\"...\",\"...\",\"...\"],\"correctOrder\":[0,1,2],\"pairs\":[{\"left\":\"...\",\"right\":\"...\"}],\"explanation\":\"...\"}]}"
+                "content": "You are a teacher and visual storyteller. Use only the transcript; never invent facts. Return one compact JSON object with these keys: premise (one sentence about the question or problem that motivates the video); goal (one sentence about what the viewer should understand); explanation (two short paragraphs covering the video's main arc); keyPoints (3-5 items, each with title, detail of 1-2 sentences, and significance); slides (3-5 items telling the story, each with label, title of at most 7 words, body of at most 16 words, and diagram with kind, labels, relation, center; use varied kinds from overview, cause_effect, parts, comparison, sequence, equation, highlight; keep labels short); geographyNote (one sentence; say so if geography is irrelevant); places (up to 3 items with name, latitude, longitude, significance; empty if geography is irrelevant); quiz (exactly 3 questions, each with type, question, explanation; for mcq or scenario_mcq also give 4 options and a zero-based answer; for order give items and correctOrder; for match give pairs with left and right; use order or match only when natural; include one short scenario_mcq). Keep the whole JSON under 2500 words. Output only JSON."
             },
             {
                 "role": "user",
@@ -777,14 +817,12 @@ async fn explain_transcript_with_llm(
             }
         ],
     });
-    if config.model == "meta/muse-ember-1.1:free" {
-        request_body["reasoning"] = json!({ "effort": "minimal" });
-    }
+    request_body["reasoning"] = json!({ "effort": "minimal" });
 
     let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
         .token(key)
         .accept_json()
-        .timeout(110.seconds())
+        .timeout(150.seconds())
         .json(request_body)
         .await?;
 
@@ -801,6 +839,22 @@ async fn explain_transcript_with_llm(
         .first()
         .and_then(|choice| choice.message.content.as_deref())
         .unwrap_or("");
+    if completion
+        .choices
+        .first()
+        .and_then(|choice| choice.finish_reason.as_deref())
+        == Some("length")
+    {
+        return Err(laravel::Error::msg(format!(
+            "the language model returned incomplete output at its token limit (model={}, prompt_tokens={}, completion_tokens={})",
+            completion.model.as_deref().unwrap_or("unknown"),
+            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
+            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
+        )));
+    }
+    if content.trim().is_empty() {
+        return Err(laravel::Error::msg("the language model returned empty content"));
+    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

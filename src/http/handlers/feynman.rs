@@ -108,6 +108,20 @@ pub async fn youtube(Valid(input): Valid<YoutubeLink>) -> Response {
                     StatusCode::SERVICE_UNAVAILABLE,
                     "AI explanations are not configured on this server yet.",
                 )
+            } else if error_message.contains("timed out") {
+                (StatusCode::BAD_GATEWAY, "The AI provider took too long. Retry once.")
+            } else if error_message.contains("incomplete output at its token limit") {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "The AI returned an incomplete explanation. Retry once.",
+                )
+            } else if error_message.contains("empty content") {
+                (StatusCode::BAD_GATEWAY, "The AI returned no explanation. Retry once.")
+            } else if error_message.contains("the language model returned") {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "The AI provider rejected this request. Retry once.",
+                )
             } else {
                 (
                     StatusCode::BAD_GATEWAY,

@@ -55,7 +55,7 @@ APP_URL=https://your-public-host
 DATABASE_URL=<private-postgresql-connection-string>
 LLM_API_KEY=<server-side-provider-key>
 LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_MODEL=openrouter/free
+LLM_MODEL=nvidia/nemotron-3.5-lightning:free
 ```
 
 - Use a unique production `APP_KEY`; do not reuse a local or shared key.

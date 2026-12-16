@@ -63,7 +63,7 @@ available free model:
 ```dotenv
 LLM_API_KEY=your-openrouter-key
 LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_MODEL=openrouter/free
+LLM_MODEL=nvidia/nemotron-3.5-lightning:free
 ```
 
 Keep the key on the server and never put it in frontend code or a `VITE_` variable.
