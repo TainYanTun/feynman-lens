@@ -1,4 +1,4 @@
-use laravel::http::client;
+use laravel::http::client::{self, Backoff};
 use laravel::prelude::*;
 use laravel::stream::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -522,22 +522,19 @@ async fn hosted_transcript(video_id: &str) -> Option<String> {
     let url = format!(
         "https://vid2context.com/api/v1/transcript?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{video_id}&format=text"
     );
-    for attempt in 0..10 {
-        let response = client::get(&url).accept("text/plain").timeout(30.seconds()).await.ok();
-        if let Some(response) = response
-            && response.successful()
-        {
-            let text = response.text();
-            let transcript = text.trim();
-            if transcript.chars().count() >= 40 {
-                return Some(transcript.to_owned());
-            }
-        }
-        if attempt < 9 {
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        }
+    let response = client::get(url)
+        .accept("text/plain")
+        .timeout(10.seconds())
+        .retry(6, Backoff::exponential(200.milliseconds()))
+        .total_timeout(45.seconds())
+        .await
+        .ok()?;
+    if !response.successful() {
+        return None;
     }
-    None
+    let text = response.text();
+    let transcript = text.trim();
+    (transcript.chars().count() >= 40).then(|| transcript.to_owned())
 }
 
 async fn direct_youtube_transcript(video_id: &str) -> laravel::Result<String> {
@@ -631,7 +628,9 @@ async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> laravel::Result<
 
         let Ok(response) = client::get(caption_url)
             .accept("text/xml")
-            .timeout(12.seconds())
+            .timeout(10.seconds())
+            .retry(3, Backoff::exponential(200.milliseconds()))
+            .total_timeout(20.seconds())
             .stream()
             .await
         else {
