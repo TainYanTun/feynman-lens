@@ -348,10 +348,7 @@ pub async fn explain_youtube(url: &str) -> laravel::Result<YoutubeExplanation> {
     let title = youtube_title(&video_id)
         .await
         .unwrap_or_else(|_| "YouTube video".to_string());
-    let transcript = youtube_transcript(&video_id).await?;
-    if transcript.chars().count() > MAX_YOUTUBE_TRANSCRIPT_CHARS {
-        return Err(laravel::Error::msg("youtube_transcript_too_long"));
-    }
+    let transcript = shorten_transcript(&youtube_transcript(&video_id).await?);
 
     explain_transcript_with_llm(&title, &transcript, config).await
 }
@@ -362,6 +359,7 @@ pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Resu
     if !config.is_configured() {
         return Err(laravel::Error::msg("AI quiz generation is not configured."));
     }
+    let transcript = shorten_transcript(transcript);
 
     let mut request_body = json!({
         "model": config.model,
@@ -644,7 +642,7 @@ async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> laravel::Result<
         let mut body = Vec::new();
         while let Some(chunk) = chunks.try_next().await? {
             if body.len() + chunk.len() > MAX_CAPTION_RESPONSE_BYTES {
-                return Err(laravel::Error::msg("youtube_transcript_too_large"));
+                break;
             }
             body.extend_from_slice(&chunk);
         }
@@ -661,6 +659,25 @@ async fn fetch_caption_tracks(tracks: &[&serde_json::Value]) -> laravel::Result<
 async fn fetch_caption_tracks_refs(tracks: &[serde_json::Value]) -> laravel::Result<Option<String>> {
     let refs = tracks.iter().collect::<Vec<_>>();
     fetch_caption_tracks(&refs).await
+}
+
+fn shorten_transcript(transcript: &str) -> String {
+    if transcript.chars().count() <= MAX_YOUTUBE_TRANSCRIPT_CHARS {
+        return transcript.to_owned();
+    }
+
+    let marker = "\n\n[Middle of transcript omitted for length.]\n\n";
+    let budget = MAX_YOUTUBE_TRANSCRIPT_CHARS - marker.chars().count();
+    let head: String = transcript.chars().take(budget / 2).collect();
+    let tail: String = transcript
+        .chars()
+        .rev()
+        .take(budget - budget / 2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{head}{marker}{tail}")
 }
 
 fn clean_caption_text(caption: &str) -> String {
