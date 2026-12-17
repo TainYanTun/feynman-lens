@@ -9,6 +9,110 @@ use crate::config::services::Llm;
 const MAX_YOUTUBE_TRANSCRIPT_CHARS: usize = 12_000;
 const MAX_CAPTION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Free OpenRouter models are frequently rate-limited upstream. Try a small set of
+/// verified models rather than pinning one that may be unavailable right now.
+const FREE_MODEL_FALLBACKS: &[&str] = &[
+    "openai/gpt-oss-120b",
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+];
+
+struct LlmProvider {
+    base_url: String,
+    api_key: String,
+    model: String,
+}
+
+fn candidate_providers(config: &Llm) -> Vec<LlmProvider> {
+    let mut providers = Vec::new();
+
+    if let Some(key) = config.google_key() {
+        providers.push(LlmProvider {
+            base_url: config.google_base_url.clone(),
+            api_key: key.to_owned(),
+            model: config.google_model.clone(),
+        });
+    }
+
+    if config.openrouter_configured() {
+        let key = config.api_key.as_deref().unwrap_or_default().to_owned();
+        let mut models = vec![config.model.clone()];
+        for model in FREE_MODEL_FALLBACKS {
+            if !models.iter().any(|candidate| candidate == model) {
+                models.push((*model).to_owned());
+            }
+        }
+        for model in models {
+            providers.push(LlmProvider {
+                base_url: config.base_url.clone(),
+                api_key: key.clone(),
+                model,
+            });
+        }
+    }
+
+    providers
+}
+
+async fn chat_completion(config: &Llm, request_body: &mut serde_json::Value) -> laravel::Result<ChatCompletion> {
+    let mut last_error = laravel::Error::msg("no language model available");
+
+    for provider in candidate_providers(config) {
+        let model = provider.model;
+        request_body["model"] = json!(model);
+        let response = match client::post(format!("{}/chat/completions", provider.base_url.trim_end_matches('/')))
+            .token(&provider.api_key)
+            .accept_json()
+            .timeout(70.seconds())
+            .json(request_body.clone())
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = laravel::Error::msg(format!("language model request failed: {error}"));
+                continue;
+            }
+        };
+        if response.client_error() || response.server_error() {
+            last_error = laravel::Error::msg(format!(
+                "the language model returned {} (model={model})",
+                response.status()
+            ));
+            continue;
+        }
+
+        let completion: ChatCompletion = match response.json() {
+            Ok(completion) => completion,
+            Err(error) => {
+                last_error = laravel::Error::msg(format!("invalid language model response: {error}"));
+                continue;
+            }
+        };
+        let Some(choice) = completion.choices.first() else {
+            last_error = laravel::Error::msg(format!("the language model returned no choices (model={model})"));
+            continue;
+        };
+        if choice.finish_reason.as_deref() == Some("length") {
+            last_error = laravel::Error::msg(format!(
+                "the language model returned incomplete output at its token limit (model={model})"
+            ));
+            continue;
+        }
+        if choice
+            .message
+            .content
+            .as_deref()
+            .is_none_or(|content| content.trim().is_empty())
+        {
+            last_error = laravel::Error::msg(format!("the language model returned empty content (model={model})"));
+            continue;
+        }
+        return Ok(completion);
+    }
+
+    Err(last_error)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Analysis {
@@ -163,7 +267,6 @@ pub async fn analyze(
         return Ok(None);
     }
 
-    let key = config.api_key.as_deref().unwrap_or_default();
     let quiz_format_guidance = match quiz_count {
         1..=3 => {
             "Keep this short quiz focused. Use the clearest format for each question; a direct or short scenario multiple-choice question is usually best."
@@ -191,55 +294,9 @@ pub async fn analyze(
             },
         ],
     });
-    request_body["reasoning"] = json!({ "effort": "minimal" });
-
-    let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
-        .token(key)
-        .accept_json()
-        .timeout(150.seconds())
-        .json(request_body)
-        .await?;
-
-    if response.client_error() || response.server_error() {
-        return Err(laravel::Error::msg(format!(
-            "the language model returned {}",
-            response.status()
-        )));
-    }
-
-    let completion: ChatCompletion = response.json()?;
-    let choice = completion.choices.first().ok_or_else(|| {
-        laravel::Error::msg(format!(
-            "the language model returned no choices (model={}, prompt_tokens={}, completion_tokens={})",
-            completion.model.as_deref().unwrap_or("unknown"),
-            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
-            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
-        ))
-    })?;
+    let completion = chat_completion(config, &mut request_body).await?;
+    let choice = completion.choices.first().expect("chat completion has a choice");
     let content = choice.message.content.as_deref().unwrap_or("");
-    if choice.finish_reason.as_deref() == Some("length") {
-        return Err(laravel::Error::msg(format!(
-            "the language model returned incomplete output at its token limit (model={}, prompt_tokens={}, completion_tokens={})",
-            completion.model.as_deref().unwrap_or("unknown"),
-            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
-            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
-        )));
-    }
-    if content.trim().is_empty() {
-        let finish_reason = choice.finish_reason.as_deref().unwrap_or("unknown");
-        let reasoning_tokens = completion
-            .usage
-            .as_ref()
-            .and_then(|usage| usage.completion_tokens_details.as_ref())
-            .and_then(|details| details.reasoning_tokens)
-            .unwrap_or(0);
-        return Err(laravel::Error::msg(format!(
-            "the language model returned empty content (finish_reason={finish_reason}, model={}, prompt_tokens={}, completion_tokens={}, reasoning_tokens={reasoning_tokens})",
-            completion.model.as_deref().unwrap_or("unknown"),
-            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
-            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
-        )));
-    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -377,45 +434,21 @@ pub async fn create_youtube_quiz(title: &str, transcript: &str) -> laravel::Resu
             }
         ]
     });
-    request_body["reasoning"] = json!({ "effort": "minimal" });
-
-    let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
-        .token(config.api_key.as_deref().unwrap_or_default())
-        .accept_json()
-        .timeout(150.seconds())
-        .json(request_body)
-        .await?;
-    if response.client_error() || response.server_error() {
-        return Err(laravel::Error::msg(format!(
-            "the language model returned {}",
-            response.status()
-        )));
-    }
+    let completion = chat_completion(config, &mut request_body).await?;
+    let content = completion
+        .choices
+        .first()
+        .expect("chat completion has a choice")
+        .message
+        .content
+        .as_deref()
+        .unwrap_or("");
 
     #[derive(Deserialize)]
     struct QuizResponse {
         quiz: Vec<QuizQuestion>,
     }
 
-    let completion: ChatCompletion = response.json()?;
-    let content = completion
-        .choices
-        .first()
-        .and_then(|choice| choice.message.content.as_deref())
-        .unwrap_or("");
-    if completion
-        .choices
-        .first()
-        .and_then(|choice| choice.finish_reason.as_deref())
-        == Some("length")
-    {
-        return Err(laravel::Error::msg(
-            "the language model returned incomplete output at its token limit",
-        ));
-    }
-    if content.trim().is_empty() {
-        return Err(laravel::Error::msg("the language model returned empty content"));
-    }
     let mut quiz = serde_json::from_str::<QuizResponse>(content)
         .map_err(|error| laravel::Error::msg(format!("invalid YouTube quiz: {error}")))?
         .quiz;
@@ -816,7 +849,6 @@ async fn explain_transcript_with_llm(
     transcript: &str,
     config: &Llm,
 ) -> laravel::Result<YoutubeExplanation> {
-    let key = config.api_key.as_deref().unwrap_or_default();
     let mut request_body = json!({
         "model": config.model,
         "temperature": 0.3,
@@ -833,44 +865,16 @@ async fn explain_transcript_with_llm(
             }
         ],
     });
-    request_body["reasoning"] = json!({ "effort": "minimal" });
 
-    let response = client::post(format!("{}/chat/completions", config.base_url.trim_end_matches('/')))
-        .token(key)
-        .accept_json()
-        .timeout(150.seconds())
-        .json(request_body)
-        .await?;
-
-    if response.client_error() || response.server_error() {
-        return Err(laravel::Error::msg(format!(
-            "the language model returned {}",
-            response.status()
-        )));
-    }
-
-    let completion: ChatCompletion = response.json()?;
+    let completion = chat_completion(config, &mut request_body).await?;
     let content = completion
         .choices
         .first()
-        .and_then(|choice| choice.message.content.as_deref())
+        .expect("chat completion has a choice")
+        .message
+        .content
+        .as_deref()
         .unwrap_or("");
-    if completion
-        .choices
-        .first()
-        .and_then(|choice| choice.finish_reason.as_deref())
-        == Some("length")
-    {
-        return Err(laravel::Error::msg(format!(
-            "the language model returned incomplete output at its token limit (model={}, prompt_tokens={}, completion_tokens={})",
-            completion.model.as_deref().unwrap_or("unknown"),
-            completion.usage.as_ref().map_or(0, |usage| usage.prompt_tokens),
-            completion.usage.as_ref().map_or(0, |usage| usage.completion_tokens),
-        )));
-    }
-    if content.trim().is_empty() {
-        return Err(laravel::Error::msg("the language model returned empty content"));
-    }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -953,8 +957,6 @@ async fn explain_transcript_with_llm(
 #[derive(Deserialize)]
 struct ChatCompletion {
     choices: Vec<ChatChoice>,
-    model: Option<String>,
-    usage: Option<ChatUsage>,
 }
 
 #[derive(Deserialize)]
@@ -966,18 +968,6 @@ struct ChatChoice {
 #[derive(Deserialize)]
 struct ChatMessage {
     content: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ChatUsage {
-    prompt_tokens: u32,
-    completion_tokens: u32,
-    completion_tokens_details: Option<CompletionTokenDetails>,
-}
-
-#[derive(Deserialize)]
-struct CompletionTokenDetails {
-    reasoning_tokens: Option<u32>,
 }
 
 const SYSTEM_PROMPT: &str = r#"You are Feynman, a patient, encouraging study coach. Meet the student where they are. Treat the rubric as a guide for learning, never as a judgment of the student. Recognize partial understanding and help them take the next small step.

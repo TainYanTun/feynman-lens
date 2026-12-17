@@ -11,14 +11,15 @@ The repository includes a free-demo setup for Render and Neon. It builds the fro
    - `APP_KEY` to a unique key from `cargo run -- key:generate --show`.
    - `DATABASE_URL` to Neon's pooled connection string (hostname contains `-pooler`).
    - `DATABASE_URL_UNPOOLED` to Neon's direct connection string for migrations.
-   - `LLM_API_KEY` to the OpenRouter key.
+   - `GOOGLE_API_KEY` to the Google AI Studio (Gemini) key.
+   - `LLM_API_KEY` to the OpenRouter key used as a fallback.
 4. Wait for the first deploy and check `/up`.
 
 The container runs database migrations with the direct URL before starting the server, including after Render wakes it from sleep. The app itself uses the pooled URL. Migrations are safe to rerun for this single-instance demo. It listens on `0.0.0.0:10000`, matching Render's default web-service port. The Render free service sleeps after 15 minutes without traffic and may take about a minute to wake. Render's free Postgres expires after 30 days, so this setup uses Neon instead. Neon currently includes 1 GB of storage and 100 compute-hours per month on its free plan. Those limits and Render's free-tier behavior can change.
 
 The app does not currently trust forwarded proxy headers. This avoids letting a caller spoof their IP to bypass per-IP throttles. The trade-off is that requests can share the platform proxy's apparent IP for per-IP limits. If you deploy elsewhere, configure exact trusted proxy networks only after checking that platform's proxy chain; do not use a wildcard trust setting.
 
-These free tiers are for a demo, not a production availability guarantee. OpenRouter's own free-model availability and limits are separate from hosting.
+These free tiers are for a demo, not a production availability guarantee. Google Gemini's and OpenRouter's own model availability and limits are separate from hosting.
 
 ## Other Rust hosts
 
@@ -53,9 +54,12 @@ APP_DEBUG=false
 APP_KEY=<unique-generated-production-key>
 APP_URL=https://your-public-host
 DATABASE_URL=<private-postgresql-connection-string>
-LLM_API_KEY=<server-side-provider-key>
+GOOGLE_API_KEY=<google-ai-studio-key>
+GOOGLE_MODEL=gemini-2.5-flash
+GOOGLE_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+LLM_API_KEY=<openrouter-fallback-key>
 LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_MODEL=nvidia/nemotron-3.5-lightning:free
+LLM_MODEL=openai/gpt-oss-120b
 ```
 
 - Use a unique production `APP_KEY`; do not reuse a local or shared key.

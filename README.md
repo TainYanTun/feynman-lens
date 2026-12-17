@@ -57,13 +57,17 @@ cargo run
 During development, `npm run dev` runs the Rust server, the queue worker, and
 Vite together.
 
-AI assessment needs an OpenRouter key in `.env`. The free router selects an
-available free model:
+AI assessment uses Google Gemini as the primary provider, with OpenRouter as a
+free-model fallback. Set either or both keys in `.env`:
 
 ```dotenv
+GOOGLE_API_KEY=your-google-ai-studio-key
+GOOGLE_MODEL=gemini-2.5-flash
+GOOGLE_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+
 LLM_API_KEY=your-openrouter-key
 LLM_BASE_URL=https://openrouter.ai/api/v1
-LLM_MODEL=nvidia/nemotron-3.5-lightning:free
+LLM_MODEL=openai/gpt-oss-120b
 ```
 
 Keep the key on the server and never put it in frontend code or a `VITE_` variable.
