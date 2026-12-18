@@ -2,22 +2,22 @@
     "name": "feynman-lens",
     "private": true,
     "description": "Explain it in your own words. See what you missed. Prove it with a short quiz.",
+    "keywords": [
+        "ai",
+        "education",
+        "feynman-technique",
+        "inertia",
+        "laravel-rust",
+        "react",
+        "rust",
+        "study-tool"
+    ],
     "homepage": "https://feynman-lens-web.onrender.com",
+    "license": "MIT",
     "repository": {
         "type": "git",
         "url": "https://github.com/TainYanTun/feynman-lens.git"
     },
-    "license": "MIT",
-    "keywords": [
-        "feynman-technique",
-        "ai",
-        "education",
-        "study-tool",
-        "laravel-rust",
-        "inertia",
-        "react",
-        "rust"
-    ],
     "type": "module",
     "scripts": {
         "dev": "concurrently --kill-others --names server,queue,vite --prefix-colors blue,green,magenta \"npm run dev:server\" \"npm run dev:queue\" \"npm run dev:vite\"",

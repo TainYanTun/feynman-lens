@@ -550,14 +550,49 @@ async fn youtube_transcript(video_id: &str) -> laravel::Result<String> {
 /// YouTube rate-limits caption downloads from cloud IPs, so fall back to a hosted
 /// transcript reader when the direct caption URLs fail.
 async fn hosted_transcript(video_id: &str) -> Option<String> {
+    if let Some(transcript) = transcribeyoutube_transcript(video_id).await {
+        return Some(transcript);
+    }
+    vid2context_transcript(video_id).await
+}
+
+async fn transcribeyoutube_transcript(video_id: &str) -> Option<String> {
+    let response = client::post("https://transcribeyoutube.com/api/transcript")
+        .header("User-Agent", "Mozilla/5.0")
+        .header("Origin", "https://transcribeyoutube.com")
+        .header("Referer", "https://transcribeyoutube.com/")
+        .accept_json()
+        .timeout(25.seconds())
+        .json(json!({
+            "url": format!("https://www.youtube.com/watch?v={video_id}"),
+            "lang": "en"
+        }))
+        .await
+        .ok()?;
+    if !response.successful() {
+        return None;
+    }
+
+    let value: serde_json::Value = response.json().ok()?;
+    let segments = value.get("transcript")?.as_array()?;
+    let text = segments
+        .iter()
+        .filter_map(|segment| segment.get("text").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let transcript = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (transcript.chars().count() >= 40).then_some(transcript)
+}
+
+async fn vid2context_transcript(video_id: &str) -> Option<String> {
     let url = format!(
         "https://vid2context.com/api/v1/transcript?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{video_id}&format=text"
     );
     let response = client::get(url)
         .accept("text/plain")
-        .timeout(10.seconds())
-        .retry(6, Backoff::exponential(200.milliseconds()))
-        .total_timeout(45.seconds())
+        .timeout(15.seconds())
+        .retry(2, Backoff::exponential(300.milliseconds()))
+        .total_timeout(30.seconds())
         .await
         .ok()?;
     if !response.successful() {
