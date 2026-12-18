@@ -12,6 +12,8 @@ pub fn configure() -> ApplicationBuilder {
         .with_envs([
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "true"),
+            ("GOOGLE_API_KEY", ""),
+            ("GEMINI_API_KEY", ""),
             ("LLM_API_KEY", ""),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),

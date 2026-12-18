@@ -22,7 +22,7 @@ pub struct Llm {
     )]
     pub google_base_url: String,
 
-    #[env("GOOGLE_MODEL", default = "gemini-2.5-flash")]
+    #[env("GOOGLE_MODEL", default = "gemini-3.1-flash-lite")]
     pub google_model: String,
 
     #[env("LLM_API_KEY")]

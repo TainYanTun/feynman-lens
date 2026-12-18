@@ -62,7 +62,7 @@ free-model fallback. Set either or both keys in `.env`:
 
 ```dotenv
 GOOGLE_API_KEY=your-google-ai-studio-key
-GOOGLE_MODEL=gemini-2.5-flash
+GOOGLE_MODEL=gemini-3.1-flash-lite
 GOOGLE_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
 
 LLM_API_KEY=your-openrouter-key
