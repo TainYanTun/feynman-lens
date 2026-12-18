@@ -14,7 +14,7 @@ For YouTube lessons, Feynman Lens uses captions to create an explanation, key po
 
 ## How we built it
 
-I built Feynman Lens as a solo developer, using Rust and Laravel for Rust on the server, and React, TypeScript, Inertia, and Tailwind for the interface. The app sends assessment and lesson requests to an OpenAI-compatible API, currently configured for OpenRouter. The AI returns structured data for the rubric, feedback, corrections, slides, and quiz, which the interface presents as a study workflow rather than a chat transcript.
+I built Feynman Lens as a solo developer, using Rust and Laravel for Rust on the server, and React, TypeScript, Inertia, and Tailwind for the interface. The app sends assessment and lesson requests to Google Gemini through its OpenAI-compatible endpoint, with OpenRouter free models as a fallback. The AI returns structured data for the rubric, feedback, corrections, slides, and quiz, which the interface presents as a study workflow rather than a chat transcript.
 
 Saved sessions currently use the browser's local storage, so they stay on that device and are not synced across accounts. Learners' answers, notes, or video transcripts are sent to the configured AI provider when they request feedback or a lesson.
 

@@ -1,14 +1,17 @@
-<!-- ASCII ART -->
 <p align="center">
-  <img src="ascii-art-2026-12-14-14-31-53.png" alt="Feynman Lens ASCII art" width="100%">
+  <img
+    src="public/banner.png"
+    alt="Feynman Lens banner: Richard Feynman beside the tagline 'explain effectively', surrounded by physics equations, notes, and his lectures."
+    width="100%"
+  >
 </p>
 
 <h1 align="center">Feynman Lens</h1>
 
 <p align="center">
-  Explain it in your own words. See what you missed. Prove it with a short quiz.
+  <strong>Explain it in your own words. See what you missed. Prove it with a short quiz.</strong>
   <br />
-  A calm, editor-grade study tool built for Ryze Hacks 2026.
+  A calm, editor-grade study tool built for Ryze Hacks 2026 — AI in Education.
   <br />
   <a href="#about">About</a>
   ·
@@ -36,9 +39,9 @@ demo makes the learning loop visible: explanation → specific feedback → corr
 Under the hood, the backend is Rust with
 [Laravel for Rust](https://laravel.com/rust/docs), the frontend is React 19,
 TypeScript, Tailwind CSS 4, and Inertia v3 with Vite, caching and rate limits use
-PostgreSQL on Neon, and AI assessment goes through an OpenAI-compatible endpoint
-such as [OpenRouter](https://openrouter.ai). Saved sessions live in the learner's
-browser rather than in an account.
+PostgreSQL on Neon, and AI assessment uses Google Gemini as the primary provider
+with [OpenRouter](https://openrouter.ai) free models as fallback. Saved sessions
+live in the learner's browser rather than in an account.
 
 ## Demo
 

@@ -1,6 +1,17 @@
 [package]
 name = "my-rust-app"
 version = "0.1.0"
+description = "Feynman Lens — explain it in your own words, see what you missed, then prove it with a short quiz."
+homepage = "https://feynman-lens-web.onrender.com"
+repository = "https://github.com/TainYanTun/feynman-lens"
+license = "MIT"
+keywords = [
+    "feynman-technique",
+    "education",
+    "ai",
+    "laravel-rust",
+    "study-tool",
+]
 edition = "2024"
 rust-version = "1.99"
 publish = false
